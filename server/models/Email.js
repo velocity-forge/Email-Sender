@@ -1,180 +1,207 @@
-import pool from '../config/database.js';
+import { db } from '../config/database.js';
+import { emails, emailTemplates, emailJobs, scrapingJobs } from '../db/schema.js';
+import { eq, desc, and, gte, lte } from 'drizzle-orm';
 
-export class Email {
-  static async createTable() {
-    const query = `
-      CREATE TABLE IF NOT EXISTS emails (
-        id SERIAL PRIMARY KEY,
-        from_email VARCHAR(255) NOT NULL,
-        to_email VARCHAR(255) NOT NULL,
-        subject TEXT NOT NULL,
-        content TEXT NOT NULL,
-        status VARCHAR(50) DEFAULT 'pending',
-        sent_at TIMESTAMP,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-      
-      CREATE TABLE IF NOT EXISTS email_templates (
-        id SERIAL PRIMARY KEY,
-        name VARCHAR(255) NOT NULL,
-        subject TEXT NOT NULL,
-        content TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-      
-      CREATE TABLE IF NOT EXISTS scraped_emails (
-        id SERIAL PRIMARY KEY,
-        email VARCHAR(255) NOT NULL,
-        source VARCHAR(255) NOT NULL,
-        location VARCHAR(255),
-        github_url VARCHAR(500),
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-      
-      CREATE INDEX IF NOT EXISTS idx_emails_status ON emails(status);
-      CREATE INDEX IF NOT EXISTS idx_emails_sent_at ON emails(sent_at);
-      CREATE INDEX IF NOT EXISTS idx_scraped_emails_source ON scraped_emails(source);
-    `;
-    
+export class EmailModel {
+  // Email Templates
+  static async createTemplate(templateData) {
     try {
-      await pool.query(query);
-      console.log('Email tables created successfully');
+      const [template] = await db.insert(emailTemplates).values(templateData).returning();
+      return template;
     } catch (error) {
-      console.error('Error creating email tables:', error);
+      console.error('Error creating template:', error);
       throw error;
     }
   }
 
-  static async saveEmail(fromEmail, toEmail, subject, content) {
-    const query = `
-      INSERT INTO emails (from_email, to_email, subject, content)
-      VALUES ($1, $2, $3, $4)
-      RETURNING *
-    `;
-    
+  static async getAllTemplates() {
     try {
-      const result = await pool.query(query, [fromEmail, toEmail, subject, content]);
-      return result.rows[0];
+      return await db.select().from(emailTemplates).orderBy(desc(emailTemplates.createdAt));
     } catch (error) {
-      console.error('Error saving email:', error);
+      console.error('Error fetching templates:', error);
       throw error;
     }
   }
 
-  static async updateEmailStatus(id, status) {
-    const query = `
-      UPDATE emails 
-      SET status = $1, sent_at = CASE WHEN $1 = 'sent' THEN CURRENT_TIMESTAMP ELSE sent_at END
-      WHERE id = $2
-      RETURNING *
-    `;
-    
+  static async getTemplateById(id) {
     try {
-      const result = await pool.query(query, [status, id]);
-      return result.rows[0];
+      const [template] = await db.select().from(emailTemplates).where(eq(emailTemplates.id, id));
+      return template;
+    } catch (error) {
+      console.error('Error fetching template:', error);
+      throw error;
+    }
+  }
+
+  static async updateTemplate(id, templateData) {
+    try {
+      const [template] = await db
+        .update(emailTemplates)
+        .set({ ...templateData, updatedAt: new Date() })
+        .where(eq(emailTemplates.id, id))
+        .returning();
+      return template;
+    } catch (error) {
+      console.error('Error updating template:', error);
+      throw error;
+    }
+  }
+
+  static async deleteTemplate(id) {
+    try {
+      await db.delete(emailTemplates).where(eq(emailTemplates.id, id));
+      return true;
+    } catch (error) {
+      console.error('Error deleting template:', error);
+      throw error;
+    }
+  }
+
+  // Emails
+  static async createEmail(emailData) {
+    try {
+      const [email] = await db.insert(emails).values(emailData).returning();
+      return email;
+    } catch (error) {
+      console.error('Error creating email record:', error);
+      throw error;
+    }
+  }
+
+  static async updateEmailStatus(id, status, sentAt = null, errorMessage = null) {
+    try {
+      const updateData = { status };
+      if (sentAt) updateData.sentAt = sentAt;
+      if (errorMessage) updateData.errorMessage = errorMessage;
+
+      const [email] = await db
+        .update(emails)
+        .set(updateData)
+        .where(eq(emails.id, id))
+        .returning();
+      return email;
     } catch (error) {
       console.error('Error updating email status:', error);
       throw error;
     }
   }
 
-  static async getPendingEmails() {
-    const query = `
-      SELECT * FROM emails 
-      WHERE status = 'pending' 
-      ORDER BY created_at ASC
-    `;
-    
+  static async getEmailStats(startDate = null, endDate = null) {
     try {
-      const result = await pool.query(query);
-      return result.rows;
+      let query = db.select({
+        total: emails.id,
+        sent: emails.status,
+        failed: emails.status,
+      }).from(emails);
+
+      if (startDate && endDate) {
+        query = query.where(
+          and(
+            gte(emails.createdAt, startDate),
+            lte(emails.createdAt, endDate)
+          )
+        );
+      }
+
+      const results = await query;
+      
+      const stats = {
+        total: results.length,
+        sent: results.filter(r => r.status === 'sent').length,
+        failed: results.filter(r => r.status === 'failed').length,
+      };
+
+      return stats;
     } catch (error) {
-      console.error('Error getting pending emails:', error);
+      console.error('Error fetching email stats:', error);
       throw error;
     }
   }
 
-  static async saveTemplate(name, subject, content) {
-    const query = `
-      INSERT INTO email_templates (name, subject, content)
-      VALUES ($1, $2, $3)
-      RETURNING *
-    `;
-    
+  // Email Jobs
+  static async createEmailJob(jobData) {
     try {
-      const result = await pool.query(query, [name, subject, content]);
-      return result.rows[0];
+      const [job] = await db.insert(emailJobs).values(jobData).returning();
+      return job;
     } catch (error) {
-      console.error('Error saving template:', error);
+      console.error('Error creating email job:', error);
       throw error;
     }
   }
 
-  static async getTemplates() {
-    const query = `
-      SELECT * FROM email_templates 
-      ORDER BY created_at DESC
-    `;
-    
+  static async updateEmailJob(jobId, updateData) {
     try {
-      const result = await pool.query(query);
-      return result.rows;
+      const [job] = await db
+        .update(emailJobs)
+        .set(updateData)
+        .where(eq(emailJobs.jobId, jobId))
+        .returning();
+      return job;
     } catch (error) {
-      console.error('Error getting templates:', error);
+      console.error('Error updating email job:', error);
       throw error;
     }
   }
 
-  static async saveScrapedEmail(email, source, location = null, githubUrl = null) {
-    const query = `
-      INSERT INTO scraped_emails (email, source, location, github_url)
-      VALUES ($1, $2, $3, $4)
-      ON CONFLICT (email) DO NOTHING
-      RETURNING *
-    `;
-    
+  static async getEmailJobByJobId(jobId) {
     try {
-      const result = await pool.query(query, [email, source, location, githubUrl]);
-      return result.rows[0];
+      const [job] = await db.select().from(emailJobs).where(eq(emailJobs.jobId, jobId));
+      return job;
     } catch (error) {
-      console.error('Error saving scraped email:', error);
+      console.error('Error fetching email job:', error);
       throw error;
     }
   }
 
-  static async getScrapedEmails(limit = 100) {
-    const query = `
-      SELECT * FROM scraped_emails 
-      ORDER BY created_at DESC 
-      LIMIT $1
-    `;
-    
+  static async getAllEmailJobs() {
     try {
-      const result = await pool.query(query, [limit]);
-      return result.rows;
+      return await db.select().from(emailJobs).orderBy(desc(emailJobs.createdAt));
     } catch (error) {
-      console.error('Error getting scraped emails:', error);
+      console.error('Error fetching email jobs:', error);
       throw error;
     }
   }
 
-  static async getEmailStats() {
-    const query = `
-      SELECT 
-        COUNT(*) as total_emails,
-        COUNT(CASE WHEN status = 'sent' THEN 1 END) as sent_emails,
-        COUNT(CASE WHEN status = 'pending' THEN 1 END) as pending_emails,
-        COUNT(CASE WHEN status = 'failed' THEN 1 END) as failed_emails
-      FROM emails
-    `;
-    
+  // Scraping Jobs
+  static async createScrapingJob(jobData) {
     try {
-      const result = await pool.query(query);
-      return result.rows[0];
+      const [job] = await db.insert(scrapingJobs).values(jobData).returning();
+      return job;
     } catch (error) {
-      console.error('Error getting email stats:', error);
+      console.error('Error creating scraping job:', error);
+      throw error;
+    }
+  }
+
+  static async updateScrapingJob(jobId, updateData) {
+    try {
+      const [job] = await db
+        .update(scrapingJobs)
+        .set(updateData)
+        .where(eq(scrapingJobs.jobId, jobId))
+        .returning();
+      return job;
+    } catch (error) {
+      console.error('Error updating scraping job:', error);
+      throw error;
+    }
+  }
+
+  static async getScrapingJobByJobId(jobId) {
+    try {
+      const [job] = await db.select().from(scrapingJobs).where(eq(scrapingJobs.jobId, jobId));
+      return job;
+    } catch (error) {
+      console.error('Error fetching scraping job:', error);
+      throw error;
+    }
+  }
+
+  static async getAllScrapingJobs() {
+    try {
+      return await db.select().from(scrapingJobs).orderBy(desc(scrapingJobs.createdAt));
+    } catch (error) {
+      console.error('Error fetching scraping jobs:', error);
       throw error;
     }
   }

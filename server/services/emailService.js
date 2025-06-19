@@ -1,161 +1,181 @@
 import nodemailer from 'nodemailer';
-import dotenv from 'dotenv';
-import { Email } from '../models/Email.js';
-
-dotenv.config();
+import { EmailModel } from '../models/Email.js';
 
 class EmailService {
   constructor() {
-    this.emailConfigs = this.parseEmailConfigs();
-    this.sentEmails = new Set();
-    this.loadSentEmails();
+    this.transporters = new Map();
   }
 
-  parseEmailConfigs() {
-    try {
-      const configs = process.env.EMAIL_ACCOUNTS;
-      if (!configs) {
-        throw new Error('EMAIL_ACCOUNTS not configured');
-      }
-      return JSON.parse(configs);
-    } catch (error) {
-      console.error('Error parsing email configs:', error);
-      return [];
+  createTransporter(emailConfig) {
+    const key = `${emailConfig.host}:${emailConfig.port}:${emailConfig.user}`;
+    
+    if (this.transporters.has(key)) {
+      return this.transporters.get(key);
     }
-  }
 
-  async loadSentEmails() {
-    try {
-      // Load from database instead of file
-      const sentEmails = await Email.getPendingEmails();
-      sentEmails.forEach(email => {
-        this.sentEmails.add(email.to_email);
-      });
-    } catch (error) {
-      console.error('Error loading sent emails:', error);
-    }
-  }
-
-  async createTransporter(emailConfig) {
-    return nodemailer.createTransporter({
-      service: 'gmail',
+    const transporter = nodemailer.createTransporter({
+      host: emailConfig.host,
+      port: emailConfig.port,
+      secure: emailConfig.secure || false,
       auth: {
         user: emailConfig.user,
-        pass: emailConfig.pass,
+        pass: emailConfig.password,
       },
     });
+
+    this.transporters.set(key, transporter);
+    return transporter;
   }
 
-  async sendEmail(toEmail, subject, content, fromEmail = null) {
-    if (this.sentEmails.has(toEmail)) {
-      console.log(`Email already sent to: ${toEmail}`);
-      return { success: false, reason: 'already_sent' };
-    }
-
-    // Find available email config
-    const availableConfig = this.emailConfigs.find(config => {
-      // Check if this email account has reached its limit
-      return true; // For now, we'll implement rate limiting in the queue
-    });
-
-    if (!availableConfig) {
-      console.error('No available email configurations');
-      return { success: false, reason: 'no_config' };
-    }
-
+  async sendEmail(emailData) {
+    const { fromEmail, toEmail, subject, body, emailConfig } = emailData;
+    
     try {
-      const transporter = await this.createTransporter(availableConfig);
-      
-      const mailOptions = {
-        from: fromEmail || availableConfig.user,
-        to: toEmail,
-        subject: subject,
-        text: content,
-        html: content.replace(/\n/g, '<br>'),
-      };
-
-      const info = await transporter.sendMail(mailOptions);
-      
-      // Save to database
-      const emailRecord = await Email.saveEmail(
-        availableConfig.user,
+      // Create email record in database
+      const emailRecord = await EmailModel.createEmail({
+        fromEmail,
         toEmail,
         subject,
-        content
+        body,
+        status: 'pending'
+      });
+
+      // Create transporter
+      const transporter = this.createTransporter(emailConfig);
+
+      // Send email
+      const info = await transporter.sendMail({
+        from: fromEmail,
+        to: toEmail,
+        subject: subject,
+        html: body,
+      });
+
+      // Update email status to sent
+      await EmailModel.updateEmailStatus(
+        emailRecord.id, 
+        'sent', 
+        new Date(),
+        null
       );
-      
-      // Update status to sent
-      await Email.updateEmailStatus(emailRecord.id, 'sent');
-      
-      this.sentEmails.add(toEmail);
-      
+
       console.log(`Email sent successfully to ${toEmail}:`, info.messageId);
-      
-      return { 
-        success: true, 
-        messageId: info.messageId,
-        emailId: emailRecord.id 
-      };
+      return { success: true, messageId: info.messageId, emailId: emailRecord.id };
+
     } catch (error) {
       console.error(`Failed to send email to ${toEmail}:`, error);
       
-      // Save failed email to database
-      try {
-        const emailRecord = await Email.saveEmail(
-          availableConfig.user,
-          toEmail,
-          subject,
-          content
+      // Update email status to failed if we have an email record
+      if (emailData.emailId) {
+        await EmailModel.updateEmailStatus(
+          emailData.emailId, 
+          'failed', 
+          null,
+          error.message
         );
-        await Email.updateEmailStatus(emailRecord.id, 'failed');
-      } catch (dbError) {
-        console.error('Error saving failed email to database:', dbError);
       }
-      
-      return { success: false, reason: 'send_failed', error: error.message };
+
+      return { success: false, error: error.message };
     }
   }
 
-  async sendBulkEmails(emails, subject, content) {
+  async sendBulkEmails(emailsData) {
     const results = [];
     
-    for (const email of emails) {
-      if (!email || email.trim() === '') continue;
+    for (const emailData of emailsData) {
+      const result = await this.sendEmail(emailData);
+      results.push(result);
       
-      const result = await this.sendEmail(email.trim(), subject, content);
-      results.push({ email, ...result });
-      
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      // Add a small delay between emails to avoid rate limiting
+      await new Promise(resolve => setTimeout(resolve, 100));
     }
     
     return results;
   }
 
-  async sendTemplateEmails(emails, templateId) {
+  async sendTemplateEmail(templateId, recipients, variables, emailConfigs) {
     try {
-      const templates = await Email.getTemplates();
-      const template = templates.find(t => t.id === parseInt(templateId));
-      
+      // Get template
+      const template = await EmailModel.getTemplateById(templateId);
       if (!template) {
         throw new Error('Template not found');
       }
+
+      // Create email job record
+      const jobData = {
+        templateId: template.id,
+        recipients: recipients,
+        variables: variables,
+        totalEmails: recipients.length,
+        sentEmails: 0,
+        failedEmails: 0,
+        status: 'pending'
+      };
+
+      const emailJob = await EmailModel.createEmailJob(jobData);
+
+      // Process emails
+      const emailsData = recipients.map((recipient, index) => {
+        const emailConfig = emailConfigs[index % emailConfigs.length];
+        
+        // Replace variables in subject and body
+        let subject = template.subject;
+        let body = template.body;
+        
+        Object.keys(variables).forEach(key => {
+          const regex = new RegExp(`{{${key}}}`, 'g');
+          subject = subject.replace(regex, variables[key]);
+          body = body.replace(regex, variables[key]);
+        });
+
+        return {
+          fromEmail: emailConfig.user,
+          toEmail: recipient,
+          subject,
+          body,
+          emailConfig,
+          emailJobId: emailJob.id
+        };
+      });
+
+      // Send emails
+      const results = await this.sendBulkEmails(emailsData);
       
-      return await this.sendBulkEmails(emails, template.subject, template.content);
+      // Update job status
+      const sentCount = results.filter(r => r.success).length;
+      const failedCount = results.filter(r => !r.success).length;
+      
+      await EmailModel.updateEmailJob(emailJob.jobId, {
+        status: 'completed',
+        sentEmails: sentCount,
+        failedEmails: failedCount,
+        completedAt: new Date()
+      });
+
+      return {
+        jobId: emailJob.jobId,
+        total: recipients.length,
+        sent: sentCount,
+        failed: failedCount,
+        results
+      };
+
     } catch (error) {
       console.error('Error sending template emails:', error);
       throw error;
     }
   }
 
-  getEmailStats() {
-    return {
-      totalConfigs: this.emailConfigs.length,
-      sentEmails: this.sentEmails.size,
-      availableConfigs: this.emailConfigs.map(config => ({
-        user: config.user,
-        limit: config.limit
-      }))
-    };
+  async getEmailStats(startDate = null, endDate = null) {
+    return await EmailModel.getEmailStats(startDate, endDate);
+  }
+
+  async getAllEmailJobs() {
+    return await EmailModel.getAllEmailJobs();
+  }
+
+  async getEmailJobByJobId(jobId) {
+    return await EmailModel.getEmailJobByJobId(jobId);
   }
 }
 

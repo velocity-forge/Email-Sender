@@ -1,29 +1,27 @@
-import pg from 'pg';
-import dotenv from 'dotenv';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import * as schema from '../db/schema.js';
 
-dotenv.config();
+// Create the connection
+const connectionString = process.env.DATABASE_URL;
+const client = postgres(connectionString);
+export const db = drizzle(client, { schema });
 
-const { Pool } = pg;
+// Export schema for migrations
+export * from '../db/schema.js';
 
-const pool = new Pool({
-  host: process.env.POSTGRES_HOST || 'localhost',
-  port: process.env.POSTGRES_PORT || 5432,
-  user: process.env.POSTGRES_USER || 'postgres',
-  password: process.env.POSTGRES_PASSWORD || 'password',
-  database: process.env.POSTGRES_DB || 'email_sender',
-  max: 20,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
-});
-
-// Test the connection
-pool.on('connect', () => {
-  console.log('Connected to PostgreSQL database');
-});
-
-pool.on('error', (err) => {
-  console.error('Unexpected error on idle client', err);
-  process.exit(-1);
-});
-
-export default pool; 
+// Initialize database tables
+export async function initializeDatabase() {
+  try {
+    console.log('Database connection established successfully');
+    
+    // Test the connection
+    const result = await db.select().from(schema.emailTemplates).limit(1);
+    console.log('Database query test successful');
+    
+    return true;
+  } catch (error) {
+    console.error('Database initialization failed:', error);
+    return false;
+  }
+} 

@@ -1,5 +1,5 @@
 import puppeteer from 'puppeteer';
-import { Email } from '../models/Email.js';
+import { EmailModel } from '../models/Email.js';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -9,42 +9,33 @@ class ScrapingService {
     this.maxConcurrentBrowsers = parseInt(process.env.MAX_CONCURRENT_BROWSERS) || 3;
     this.scrapingDelay = parseInt(process.env.SCRAPING_DELAY) || 2000;
     this.activeBrowsers = 0;
+    this.browser = null;
   }
 
-  async createBrowser() {
-    if (this.activeBrowsers >= this.maxConcurrentBrowsers) {
-      throw new Error('Maximum concurrent browsers reached');
+  async initializeBrowser() {
+    if (!this.browser) {
+      this.browser = await puppeteer.launch({
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-accelerated-2d-canvas',
+          '--no-first-run',
+          '--no-zygote',
+          '--single-process',
+          '--disable-gpu'
+        ]
+      });
     }
-
-    this.activeBrowsers++;
-    
-    const browser = await puppeteer.launch({
-      headless: false,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--no-first-run',
-        '--no-zygote',
-        '--disable-gpu'
-      ]
-    });
-
-    browser.on('disconnected', () => {
-      this.activeBrowsers--;
-    });
-
-    return browser;
+    return this.browser;
   }
 
-  async scrapeBraintrustTalent(location) {
-    const browser = await this.createBrowser();
-    const emails = [];
+  async scrapeBraintrustTalent(searchQuery = '', maxResults = 100) {
+    const browser = await this.initializeBrowser();
+    const page = await browser.newPage();
     
     try {
-      const page = await browser.newPage();
-      
       // Set user agent to avoid detection
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
       
@@ -54,218 +45,252 @@ class ScrapingService {
         timeout: 30000
       });
 
-      // Wait for page to load
-      await page.waitForTimeout(3000);
+      // Wait for the page to load
+      await page.waitForSelector('body', { timeout: 10000 });
 
-      // Select location if provided
-      if (location) {
+      // If there's a search query, try to find and fill search input
+      if (searchQuery) {
         try {
-          // Look for location filter
-          const locationSelector = '[data-testid="location-filter"], .location-filter, select[name="location"]';
-          await page.waitForSelector(locationSelector, { timeout: 5000 });
-          await page.select(locationSelector, location);
-          await page.waitForTimeout(2000);
-        } catch (error) {
-          console.log('Location filter not found or not selectable');
-        }
-      }
-
-      let hasNextPage = true;
-      let currentPage = 1;
-
-      while (hasNextPage) {
-        console.log(`Scraping page ${currentPage}...`);
-        
-        // Wait for talent cards to load
-        await page.waitForSelector('[data-testid="talent-card"], .talent-card, .profile-card', { timeout: 10000 });
-        
-        // Get all talent cards on current page
-        const talentCards = await page.$$('[data-testid="talent-card"], .talent-card, .profile-card');
-        
-        for (let i = 0; i < talentCards.length; i++) {
-          try {
-            const card = talentCards[i];
-            
-            // Check if talent has GitHub
-            const githubElement = await card.$('a[href*="github.com"], .github-link');
-            if (!githubElement) {
-              console.log('Skipping talent without GitHub');
-              continue;
-            }
-
-            // Click on the talent card to open profile
-            await card.click();
+          // Look for search input - this selector might need adjustment based on actual page structure
+          const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
+          if (searchInput) {
+            await searchInput.type(searchQuery);
+            await page.keyboard.press('Enter');
             await page.waitForTimeout(2000);
-
-            // Look for GitHub link in profile
-            const githubLink = await page.$('a[href*="github.com"]');
-            if (githubLink) {
-              const githubUrl = await githubLink.evaluate(el => el.href);
-              console.log(`Found GitHub URL: ${githubUrl}`);
-              
-              // Scrape GitHub for email
-              const email = await this.scrapeGitHubEmail(githubUrl);
-              if (email) {
-                emails.push({
-                  email,
-                  source: 'braintrust',
-                  location,
-                  githubUrl
-                });
-                
-                // Save to database
-                await Email.saveScrapedEmail(email, 'braintrust', location, githubUrl);
-              }
-            }
-
-            // Go back to talent list
-            await page.goBack();
-            await page.waitForTimeout(1000);
-            
-          } catch (error) {
-            console.error('Error processing talent card:', error);
-            continue;
-          }
-        }
-
-        // Check for next page
-        try {
-          const nextButton = await page.$('[data-testid="next-page"], .next-page, .pagination-next');
-          if (nextButton) {
-            const isDisabled = await nextButton.evaluate(el => el.disabled || el.classList.contains('disabled'));
-            if (!isDisabled) {
-              await nextButton.click();
-              await page.waitForTimeout(2000);
-              currentPage++;
-            } else {
-              hasNextPage = false;
-            }
-          } else {
-            hasNextPage = false;
           }
         } catch (error) {
-          console.log('No next page found or error navigating');
-          hasNextPage = false;
+          console.log('Search input not found, proceeding without search');
         }
       }
+
+      // Extract talent profiles
+      const profiles = await page.evaluate((maxResults) => {
+        const results = [];
+        
+        // Look for profile cards or list items
+        const profileElements = document.querySelectorAll('.talent-card, .profile-card, .user-card, [data-testid*="talent"], [data-testid*="profile"]');
+        
+        for (let i = 0; i < Math.min(profileElements.length, maxResults); i++) {
+          const element = profileElements[i];
+          
+          // Extract name
+          const nameElement = element.querySelector('.name, .full-name, h3, h4, [data-testid*="name"]');
+          const name = nameElement ? nameElement.textContent.trim() : '';
+          
+          // Extract company
+          const companyElement = element.querySelector('.company, .organization, .employer, [data-testid*="company"]');
+          const company = companyElement ? companyElement.textContent.trim() : '';
+          
+          // Extract profile URL
+          const profileLink = element.querySelector('a[href*="/talent/"], a[href*="/profile/"]');
+          const profile = profileLink ? profileLink.href : '';
+          
+          // Try to extract email from various sources
+          let email = '';
+          
+          // Check for email in text content
+          const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
+          const textContent = element.textContent;
+          const emailMatches = textContent.match(emailRegex);
+          if (emailMatches) {
+            email = emailMatches[0];
+          }
+          
+          // Check for email in data attributes
+          if (!email) {
+            const emailAttr = element.getAttribute('data-email') || 
+                            element.getAttribute('data-user-email') ||
+                            element.querySelector('[data-email]')?.getAttribute('data-email');
+            if (emailAttr) {
+              email = emailAttr;
+            }
+          }
+          
+          if (email) {
+            results.push({
+              email,
+              name,
+              company,
+              profile
+            });
+          }
+        }
+        
+        return results;
+      }, maxResults);
+
+      return profiles;
 
     } catch (error) {
       console.error('Error scraping Braintrust:', error);
+      throw error;
     } finally {
-      await browser.close();
+      await page.close();
     }
-
-    return emails;
   }
 
-  async scrapeGitHubEmail(githubUrl) {
-    const browser = await this.createBrowser();
+  async scrapeGitHubFromProfile(profileUrl) {
+    if (!profileUrl) return null;
+    
+    const browser = await this.initializeBrowser();
+    const page = await browser.newPage();
     
     try {
-      const page = await browser.newPage();
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
       
-      // Navigate to GitHub profile
-      await page.goto(githubUrl, { waitUntil: 'networkidle2' });
-      await page.waitForTimeout(2000);
+      await page.goto(profileUrl, {
+        waitUntil: 'networkidle2',
+        timeout: 15000
+      });
 
-      // Look for email in profile
-      let email = await this.extractEmailFromPage(page);
-      
-      if (!email) {
-        // Look for repositories
-        const reposLink = await page.$('a[href*="/repositories"], a[href*="/repos"]');
-        if (reposLink) {
-          await reposLink.click();
-          await page.waitForTimeout(2000);
+      // Look for GitHub links
+      const githubInfo = await page.evaluate(() => {
+        const githubLinks = Array.from(document.querySelectorAll('a[href*="github.com"]'));
+        
+        for (const link of githubLinks) {
+          const href = link.href;
+          const username = href.match(/github\.com\/([^\/]+)/)?.[1];
           
-          // Click on first repository
-          const firstRepo = await page.$('a[href*="/"]');
-          if (firstRepo) {
-            await firstRepo.click();
-            await page.waitForTimeout(2000);
-            
-            // Look for commits
-            const commitsLink = await page.$('a[href*="/commits"], a[href*="/commits/"]');
-            if (commitsLink) {
-              await commitsLink.click();
-              await page.waitForTimeout(2000);
-              
-              // Click on first commit
-              const firstCommit = await page.$('a[href*="/commit/"]');
-              if (firstCommit) {
-                await firstCommit.click();
-                await page.waitForTimeout(2000);
-                
-                // Add .patch to URL
-                const currentUrl = page.url();
-                const patchUrl = currentUrl + '.patch';
-                
-                await page.goto(patchUrl, { waitUntil: 'networkidle2' });
-                await page.waitForTimeout(2000);
-                
-                // Extract email from patch content
-                email = await this.extractEmailFromPage(page);
-              }
-            }
+          if (username) {
+            return {
+              githubUrl: href,
+              username: username
+            };
           }
+        }
+        
+        return null;
+      });
+
+      return githubInfo;
+
+    } catch (error) {
+      console.error('Error scraping GitHub from profile:', error);
+      return null;
+    } finally {
+      await page.close();
+    }
+  }
+
+  async scrapeGitHubEmails(githubUrl) {
+    if (!githubUrl) return [];
+    
+    const browser = await this.initializeBrowser();
+    const page = await browser.newPage();
+    
+    try {
+      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+      
+      await page.goto(githubUrl, {
+        waitUntil: 'networkidle2',
+        timeout: 15000
+      });
+
+      // Extract email from GitHub profile
+      const email = await page.evaluate(() => {
+        // Look for email in profile bio or other elements
+        const emailElements = document.querySelectorAll('.bio, .profile-bio, [data-testid*="bio"]');
+        
+        for (const element of emailElements) {
+          const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
+          const matches = element.textContent.match(emailRegex);
+          if (matches) {
+            return matches[0];
+          }
+        }
+        
+        return null;
+      });
+
+      return email ? [email] : [];
+
+    } catch (error) {
+      console.error('Error scraping GitHub emails:', error);
+      return [];
+    } finally {
+      await page.close();
+    }
+  }
+
+  async startScrapingJob(jobId, searchQuery = '', maxResults = 100) {
+    try {
+      // Create scraping job record
+      const jobData = {
+        jobId,
+        status: 'running',
+        targetUrl: 'https://app.usebraintrust.com/talent',
+        searchQuery,
+        maxResults,
+        startedAt: new Date()
+      };
+
+      await EmailModel.createScrapingJob(jobData);
+
+      // Start scraping
+      const profiles = await this.scrapeBraintrustTalent(searchQuery, maxResults);
+      
+      // For each profile, try to get GitHub info and emails
+      const enrichedProfiles = [];
+      
+      for (const profile of profiles) {
+        let emails = [profile.email];
+        
+        // If we have a profile URL, try to get GitHub info
+        if (profile.profile) {
+          const githubInfo = await this.scrapeGitHubFromProfile(profile.profile);
+          
+          if (githubInfo && githubInfo.githubUrl) {
+            const githubEmails = await this.scrapeGitHubEmails(githubInfo.githubUrl);
+            emails = [...new Set([...emails, ...githubEmails])];
+            
+            profile.githubUrl = githubInfo.githubUrl;
+          }
+        }
+        
+        // Add all found emails to the profile
+        profile.emails = emails.filter(email => email && email.trim() !== '');
+        
+        if (profile.emails.length > 0) {
+          enrichedProfiles.push(profile);
         }
       }
 
-      return email;
-      
+      // Update job with results
+      await EmailModel.updateScrapingJob(jobId, {
+        status: 'completed',
+        results: enrichedProfiles,
+        completedAt: new Date()
+      });
+
+      return enrichedProfiles;
+
     } catch (error) {
-      console.error('Error scraping GitHub:', error);
-      return null;
-    } finally {
-      await browser.close();
+      console.error('Error in scraping job:', error);
+      
+      // Update job with error
+      await EmailModel.updateScrapingJob(jobId, {
+        status: 'failed',
+        errorMessage: error.message,
+        completedAt: new Date()
+      });
+      
+      throw error;
     }
   }
 
-  async extractEmailFromPage(page) {
-    try {
-      // Get page content
-      const content = await page.content();
-      
-      // Email regex pattern
-      const emailRegex = /([a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+)/gi;
-      const matches = content.match(emailRegex);
-      
-      if (matches && matches.length > 0) {
-        // Filter out common false positives
-        const validEmails = matches.filter(email => {
-          const lowerEmail = email.toLowerCase();
-          return !lowerEmail.includes('example.com') && 
-                 !lowerEmail.includes('test.com') &&
-                 !lowerEmail.includes('noreply') &&
-                 !lowerEmail.includes('no-reply') &&
-                 !lowerEmail.includes('github.com') &&
-                 !lowerEmail.includes('localhost');
-        });
-        
-        return validEmails[0] || null;
-      }
-      
-      return null;
-    } catch (error) {
-      console.error('Error extracting email:', error);
-      return null;
-    }
+  async getScrapingJobByJobId(jobId) {
+    return await EmailModel.getScrapingJobByJobId(jobId);
   }
 
-  async scrapeMultipleLocations(locations) {
-    const allEmails = [];
-    
-    for (const location of locations) {
-      console.log(`Scraping location: ${location}`);
-      const emails = await this.scrapeBraintrustTalent(location);
-      allEmails.push(...emails);
-      
-      // Add delay between locations
-      await new Promise(resolve => setTimeout(resolve, this.scrapingDelay));
+  async getAllScrapingJobs() {
+    return await EmailModel.getAllScrapingJobs();
+  }
+
+  async closeBrowser() {
+    if (this.browser) {
+      await this.browser.close();
+      this.browser = null;
     }
-    
-    return allEmails;
   }
 }
 

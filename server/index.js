@@ -3,21 +3,26 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
-import { initQueues, queues } from './config/queues.js';
-import { Email } from './models/Email.js';
+import { createBullBoard } from '@bull-board/api';
+import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
+import { ExpressAdapter } from '@bull-board/express';
+import basicAuth from 'express-basic-auth';
+import { emailQueue, scrapingQueue } from './config/queues.js';
+import { initializeDatabase } from './config/database.js';
 import emailService from './services/emailService.js';
 import scrapingService from './services/scrapingService.js';
+import { EmailModel } from './models/Email.js';
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-// Middleware
+// Security middleware
 app.use(helmet());
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Rate limiting
 const limiter = rateLimit({
@@ -27,54 +32,104 @@ const limiter = rateLimit({
 });
 app.use('/api/', limiter);
 
-// Initialize database and queues
-async function initializeApp() {
-  try {
-    // Create database tables
-    await Email.createTable();
-    console.log('Database tables created');
-    
-    // Initialize BullMQ queues
-    initQueues();
-    console.log('BullMQ queues initialized');
-    
-  } catch (error) {
-    console.error('Error initializing app:', error);
-    process.exit(1);
-  }
-}
+// BullMQ Dashboard
+const serverAdapter = new ExpressAdapter();
+serverAdapter.setBasePath('/admin/queues');
 
-// Health check endpoint
-app.get('/health', (req, res) => {
-  res.json({ 
-    status: 'OK', 
-    timestamp: new Date().toISOString(),
-    uptime: process.uptime()
-  });
+createBullBoard({
+  queues: [
+    new BullMQAdapter(emailQueue),
+    new BullMQAdapter(scrapingQueue)
+  ],
+  serverAdapter: serverAdapter,
 });
 
-// API Routes
+// Basic auth for dashboard
+const dashboardAuth = basicAuth({
+  users: { 
+    [process.env.DASHBOARD_USER || 'admin']: process.env.DASHBOARD_PASSWORD || 'admin123' 
+  },
+  challenge: true,
+  realm: 'BullMQ Dashboard'
+});
 
-// Email sending endpoints
-app.post('/api/emails/send', async (req, res) => {
+app.use('/admin/queues', dashboardAuth, serverAdapter.getRouter());
+
+// Health check
+app.get('/health', (req, res) => {
+  res.json({ status: 'OK', timestamp: new Date().toISOString() });
+});
+
+// Email Templates API
+app.get('/api/templates', async (req, res) => {
   try {
-    const { emails, subject, content, templateId } = req.body;
+    const templates = await EmailModel.getAllTemplates();
+    res.json(templates);
+  } catch (error) {
+    console.error('Error fetching templates:', error);
+    res.status(500).json({ error: 'Failed to fetch templates' });
+  }
+});
+
+app.post('/api/templates', async (req, res) => {
+  try {
+    const { name, subject, body, variables } = req.body;
+    const template = await EmailModel.createTemplate({
+      name,
+      subject,
+      body,
+      variables: variables || {}
+    });
+    res.status(201).json(template);
+  } catch (error) {
+    console.error('Error creating template:', error);
+    res.status(500).json({ error: 'Failed to create template' });
+  }
+});
+
+app.put('/api/templates/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, subject, body, variables } = req.body;
+    const template = await EmailModel.updateTemplate(parseInt(id), {
+      name,
+      subject,
+      body,
+      variables: variables || {}
+    });
+    res.json(template);
+  } catch (error) {
+    console.error('Error updating template:', error);
+    res.status(500).json({ error: 'Failed to update template' });
+  }
+});
+
+app.delete('/api/templates/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    await EmailModel.deleteTemplate(parseInt(id));
+    res.status(204).send();
+  } catch (error) {
+    console.error('Error deleting template:', error);
+    res.status(500).json({ error: 'Failed to delete template' });
+  }
+});
+
+// Email Sending API
+app.post('/api/send-emails', async (req, res) => {
+  try {
+    const { templateId, recipients, variables, emailConfigs } = req.body;
     
-    if (!emails || !Array.isArray(emails) || emails.length === 0) {
-      return res.status(400).json({ error: 'Emails array is required' });
+    if (!templateId || !recipients || !emailConfigs) {
+      return res.status(400).json({ error: 'Missing required fields' });
     }
-    
-    if (!templateId && (!subject || !content)) {
-      return res.status(400).json({ error: 'Subject and content are required when not using template' });
-    }
-    
-    // Add job to email sending queue
-    const job = await queues.email_sending.add('send-emails', {
-      emails,
-      subject: subject || '',
-      content: content || '',
+
+    // Add job to queue
+    const job = await emailQueue.add('send-template-emails', {
       templateId,
-      userId: req.user?.id
+      recipients,
+      variables: variables || {},
+      emailConfigs
     }, {
       attempts: 3,
       backoff: {
@@ -82,62 +137,27 @@ app.post('/api/emails/send', async (req, res) => {
         delay: 2000,
       },
     });
-    
+
     res.json({ 
-      success: true, 
+      message: 'Email job queued successfully', 
       jobId: job.id,
-      message: 'Email sending job queued successfully' 
+      totalRecipients: recipients.length 
     });
-    
   } catch (error) {
     console.error('Error queuing email job:', error);
     res.status(500).json({ error: 'Failed to queue email job' });
   }
 });
 
-// Template management endpoints
-app.post('/api/templates', async (req, res) => {
+// Scraping API
+app.post('/api/scrape', async (req, res) => {
   try {
-    const { name, subject, content } = req.body;
+    const { searchQuery, maxResults } = req.body;
     
-    if (!name || !subject || !content) {
-      return res.status(400).json({ error: 'Name, subject, and content are required' });
-    }
-    
-    const template = await Email.saveTemplate(name, subject, content);
-    res.json({ success: true, template });
-    
-  } catch (error) {
-    console.error('Error creating template:', error);
-    res.status(500).json({ error: 'Failed to create template' });
-  }
-});
-
-app.get('/api/templates', async (req, res) => {
-  try {
-    const templates = await Email.getTemplates();
-    res.json({ success: true, templates });
-    
-  } catch (error) {
-    console.error('Error getting templates:', error);
-    res.status(500).json({ error: 'Failed to get templates' });
-  }
-});
-
-// Scraping endpoints
-app.post('/api/scraping/start', async (req, res) => {
-  try {
-    const { locations, maxEmails } = req.body;
-    
-    if (!locations || !Array.isArray(locations) || locations.length === 0) {
-      return res.status(400).json({ error: 'Locations array is required' });
-    }
-    
-    // Add job to scraping queue
-    const job = await queues.web_scraping.add('scrape-emails', {
-      locations,
-      maxEmails: maxEmails || parseInt(process.env.MAX_EMAILS_PER_DAY) || 100,
-      userId: req.user?.id
+    // Add job to queue
+    const job = await scrapingQueue.add('scrape-braintrust', {
+      searchQuery: searchQuery || '',
+      maxResults: maxResults || 100
     }, {
       attempts: 2,
       backoff: {
@@ -145,117 +165,78 @@ app.post('/api/scraping/start', async (req, res) => {
         delay: 5000,
       },
     });
-    
+
     res.json({ 
-      success: true, 
-      jobId: job.id,
-      message: 'Scraping job queued successfully' 
+      message: 'Scraping job queued successfully', 
+      jobId: job.id 
     });
-    
   } catch (error) {
     console.error('Error queuing scraping job:', error);
     res.status(500).json({ error: 'Failed to queue scraping job' });
   }
 });
 
-// Get scraped emails
-app.get('/api/scraped-emails', async (req, res) => {
+// Job Status API
+app.get('/api/jobs/email', async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 100;
-    const emails = await Email.getScrapedEmails(limit);
-    res.json({ success: true, emails });
-    
+    const jobs = await EmailModel.getAllEmailJobs();
+    res.json(jobs);
   } catch (error) {
-    console.error('Error getting scraped emails:', error);
-    res.status(500).json({ error: 'Failed to get scraped emails' });
+    console.error('Error fetching email jobs:', error);
+    res.status(500).json({ error: 'Failed to fetch email jobs' });
   }
 });
 
-// Job status endpoints
-app.get('/api/jobs/:jobId', async (req, res) => {
+app.get('/api/jobs/scraping', async (req, res) => {
+  try {
+    const jobs = await EmailModel.getAllScrapingJobs();
+    res.json(jobs);
+  } catch (error) {
+    console.error('Error fetching scraping jobs:', error);
+    res.status(500).json({ error: 'Failed to fetch scraping jobs' });
+  }
+});
+
+app.get('/api/jobs/email/:jobId', async (req, res) => {
   try {
     const { jobId } = req.params;
-    const { queue } = req.query;
-    
-    if (!queue || !queues[queue]) {
-      return res.status(400).json({ error: 'Valid queue name is required' });
-    }
-    
-    const job = await queues[queue].getJob(jobId);
-    
+    const job = await EmailModel.getEmailJobByJobId(jobId);
     if (!job) {
       return res.status(404).json({ error: 'Job not found' });
     }
-    
-    const state = await job.getState();
-    const progress = await job.progress;
-    const logs = await job.getLogs();
-    
-    res.json({
-      success: true,
-      job: {
-        id: job.id,
-        state,
-        progress,
-        data: job.data,
-        logs: logs.logs,
-        result: job.returnvalue,
-        failedReason: job.failedReason,
-        timestamp: job.timestamp,
-        processedOn: job.processedOn,
-        finishedOn: job.finishedOn,
-      }
-    });
-    
+    res.json(job);
   } catch (error) {
-    console.error('Error getting job status:', error);
-    res.status(500).json({ error: 'Failed to get job status' });
+    console.error('Error fetching email job:', error);
+    res.status(500).json({ error: 'Failed to fetch email job' });
   }
 });
 
-// Statistics endpoints
-app.get('/api/stats/emails', async (req, res) => {
+app.get('/api/jobs/scraping/:jobId', async (req, res) => {
   try {
-    const stats = await Email.getEmailStats();
-    const emailServiceStats = emailService.getEmailStats();
-    
-    res.json({ 
-      success: true, 
-      stats: { ...stats, ...emailServiceStats } 
-    });
-    
-  } catch (error) {
-    console.error('Error getting email stats:', error);
-    res.status(500).json({ error: 'Failed to get email stats' });
-  }
-});
-
-// Queue status endpoints
-app.get('/api/queues/status', async (req, res) => {
-  try {
-    const queueStatus = {};
-    
-    for (const [queueName, queue] of Object.entries(queues)) {
-      if (queue) {
-        const waiting = await queue.getWaiting();
-        const active = await queue.getActive();
-        const completed = await queue.getCompleted();
-        const failed = await queue.getFailed();
-        
-        queueStatus[queueName] = {
-          waiting: waiting.length,
-          active: active.length,
-          completed: completed.length,
-          failed: failed.length,
-        };
-      }
+    const { jobId } = req.params;
+    const job = await EmailModel.getScrapingJobByJobId(jobId);
+    if (!job) {
+      return res.status(404).json({ error: 'Job not found' });
     }
-    
-    res.json({ success: true, queues: queueStatus });
-    
+    res.json(job);
   } catch (error) {
-    console.error('Error getting queue status:', error);
-    res.status(500).json({ error: 'Failed to get queue status' });
+    console.error('Error fetching scraping job:', error);
+    res.status(500).json({ error: 'Failed to fetch scraping job' });
+  }
+});
+
+// Stats API
+app.get('/api/stats', async (req, res) => {
+  try {
+    const { startDate, endDate } = req.query;
+    const stats = await emailService.getEmailStats(
+      startDate ? new Date(startDate) : null,
+      endDate ? new Date(endDate) : null
+    );
+    res.json(stats);
+  } catch (error) {
+    console.error('Error fetching stats:', error);
+    res.status(500).json({ error: 'Failed to fetch stats' });
   }
 });
 
@@ -267,48 +248,28 @@ app.use((error, req, res, next) => {
 
 // 404 handler
 app.use((req, res) => {
-  res.status(404).json({ error: 'Endpoint not found' });
+  res.status(404).json({ error: 'Not found' });
 });
 
-// Start server
+// Initialize database and start server
 async function startServer() {
-  await initializeApp();
-  
-  app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-    console.log(`Health check: http://localhost:${PORT}/health`);
-    console.log(`API base: http://localhost:${PORT}/api`);
-  });
+  try {
+    // Initialize database
+    const dbInitialized = await initializeDatabase();
+    if (!dbInitialized) {
+      console.error('Failed to initialize database');
+      process.exit(1);
+    }
+
+    // Start server
+    app.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`);
+      console.log(`BullMQ Dashboard available at http://localhost:${PORT}/admin/queues`);
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error);
+    process.exit(1);
+  }
 }
 
-// Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('SIGTERM received, shutting down gracefully...');
-  
-  // Close all queue connections
-  for (const queue of Object.values(queues)) {
-    if (queue) {
-      await queue.close();
-    }
-  }
-  
-  process.exit(0);
-});
-
-process.on('SIGINT', async () => {
-  console.log('SIGINT received, shutting down gracefully...');
-  
-  // Close all queue connections
-  for (const queue of Object.values(queues)) {
-    if (queue) {
-      await queue.close();
-    }
-  }
-  
-  process.exit(0);
-});
-
-startServer().catch(error => {
-  console.error('Failed to start server:', error);
-  process.exit(1);
-}); 
+startServer(); 

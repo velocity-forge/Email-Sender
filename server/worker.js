@@ -1,86 +1,148 @@
 import { Worker } from 'bullmq';
-import { BullMQOtel } from 'bullmq-otel';
-import redis from './config/redis.js';
-import { worker as emailWorker } from './workers/emailWorker.js';
-import { worker as scrapingWorker } from './workers/scrapingWorker.js';
+import { emailQueue, scrapingQueue } from './config/queues.js';
+import { initializeDatabase } from './config/database.js';
+import emailService from './services/emailService.js';
+import scrapingService from './services/scrapingService.js';
+import dotenv from 'dotenv';
 
-let emailWorkerInstance = null;
-let scrapingWorkerInstance = null;
+dotenv.config();
 
-function createWorker(queueName, workerFunction) {
-  const worker = new Worker(queueName, workerFunction, {
-    connection: redis,
-    telemetry: new BullMQOtel(queueName),
-    stalledInterval: 30000,
-    lockDuration: 60000,
-  });
-
-  worker.on('ready', () => {
-    console.info({ worker: queueName }, 'Worker is ready');
-  });
-
-  worker.on('error', (err) => {
-    console.error({ worker: queueName, error: err }, 'Worker encountered an error');
-  });
-
-  worker.on('completed', (job) => {
-    console.debug({ worker: queueName, jobId: job.id }, 'Job completed successfully');
-  });
-
-  worker.on('failed', (job, err) => {
-    console.error({ worker: queueName, jobId: job?.id, error: err }, 'Job processing failed');
-  });
-
-  return worker;
-}
-
-async function init() {
+// Initialize database
+async function initializeWorker() {
   try {
-    // Create email sending worker
-    emailWorkerInstance = createWorker('email_sending', emailWorker);
-    console.info('Email sending worker created');
-
-    // Create web scraping worker
-    scrapingWorkerInstance = createWorker('web_scraping', scrapingWorker);
-    console.info('Web scraping worker created');
-
-    console.log('All workers initialized successfully');
+    const dbInitialized = await initializeDatabase();
+    if (!dbInitialized) {
+      console.error('Failed to initialize database for worker');
+      process.exit(1);
+    }
+    console.log('Worker database initialized');
   } catch (error) {
-    console.error('Error initializing workers:', error);
+    console.error('Error initializing worker database:', error);
     process.exit(1);
   }
 }
 
-async function teardown() {
-  console.info('Teardown initiated, closing all workers...');
+// Email sending worker
+const emailWorker = new Worker('email-queue', async (job) => {
+  console.log(`Processing email job ${job.id}`);
   
-  if (emailWorkerInstance) {
-    await emailWorkerInstance.close();
+  try {
+    const { templateId, recipients, variables, emailConfigs } = job.data;
+    
+    // Update job status to running
+    await emailService.updateEmailJob(job.id, {
+      status: 'running',
+      startedAt: new Date()
+    });
+
+    // Send template emails
+    const result = await emailService.sendTemplateEmail(
+      templateId,
+      recipients,
+      variables,
+      emailConfigs
+    );
+
+    console.log(`Email job ${job.id} completed: ${result.sent} sent, ${result.failed} failed`);
+    return result;
+
+  } catch (error) {
+    console.error(`Email job ${job.id} failed:`, error);
+    
+    // Update job status to failed
+    await emailService.updateEmailJob(job.id, {
+      status: 'failed',
+      errorMessage: error.message,
+      completedAt: new Date()
+    });
+    
+    throw error;
   }
+}, {
+  connection: {
+    host: process.env.REDIS_HOST || 'localhost',
+    port: process.env.REDIS_PORT || 6379,
+    password: process.env.REDIS_PASSWORD,
+  },
+  concurrency: 1, // Process one email job at a time
+});
+
+// Scraping worker
+const scrapingWorker = new Worker('scraping-queue', async (job) => {
+  console.log(`Processing scraping job ${job.id}`);
   
-  if (scrapingWorkerInstance) {
-    await scrapingWorkerInstance.close();
+  try {
+    const { searchQuery, maxResults } = job.data;
+    
+    // Start scraping job
+    const results = await scrapingService.startScrapingJob(
+      job.id,
+      searchQuery,
+      maxResults
+    );
+
+    console.log(`Scraping job ${job.id} completed: ${results.length} profiles found`);
+    return results;
+
+  } catch (error) {
+    console.error(`Scraping job ${job.id} failed:`, error);
+    throw error;
   }
+}, {
+  connection: {
+    host: process.env.REDIS_HOST || 'localhost',
+    port: process.env.REDIS_PORT || 6379,
+    password: process.env.REDIS_PASSWORD,
+  },
+  concurrency: 1, // Process one scraping job at a time
+});
+
+// Worker event handlers
+emailWorker.on('completed', (job, result) => {
+  console.log(`Email job ${job.id} completed successfully`);
+});
+
+emailWorker.on('failed', (job, err) => {
+  console.error(`Email job ${job.id} failed:`, err.message);
+});
+
+scrapingWorker.on('completed', (job, result) => {
+  console.log(`Scraping job ${job.id} completed successfully`);
+});
+
+scrapingWorker.on('failed', (job, err) => {
+  console.error(`Scraping job ${job.id} failed:`, err.message);
+});
+
+// Graceful shutdown
+async function shutdown() {
+  console.log('Shutting down workers...');
   
-  console.info('All workers closed gracefully.');
+  try {
+    await emailWorker.close();
+    await scrapingWorker.close();
+    await scrapingService.closeBrowser();
+    console.log('Workers shut down successfully');
+    process.exit(0);
+  } catch (error) {
+    console.error('Error shutting down workers:', error);
+    process.exit(1);
+  }
 }
 
-// Handle graceful shutdown
-process.on('SIGTERM', teardown);
-process.on('SIGINT', teardown);
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 
-// Handle uncaught exceptions
-process.on('uncaughtException', (error) => {
-  console.error('Uncaught Exception:', error);
-  teardown().then(() => process.exit(1));
-});
+// Start worker
+async function startWorker() {
+  await initializeWorker();
+  
+  console.log('Email worker started');
+  console.log('Scraping worker started');
+  console.log('Workers are ready to process jobs');
+}
 
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('Unhandled Rejection at:', promise, 'reason:', reason);
-  teardown().then(() => process.exit(1));
-});
-
-init().catch(error => {
-  console.error('Failed to initialize workers:', error);
+startWorker().catch(error => {
+  console.error('Failed to start worker:', error);
   process.exit(1);
 }); 
