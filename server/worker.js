@@ -3,6 +3,7 @@ import { emailQueue, scrapingQueue } from './config/queues.js';
 import { initializeDatabase } from './config/database.js';
 import emailService from './services/emailService.js';
 import scrapingService from './services/scrapingService.js';
+import { EmailModel } from './models/Email.js';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -23,7 +24,7 @@ async function initializeWorker() {
 }
 
 // Email sending worker
-const emailWorker = new Worker('email-queue', async (job) => {
+const emailWorker = new Worker(emailQueue.name, async (job) => {
   console.log(`Processing email job ${job.id}`);
   
   try {
@@ -68,24 +69,38 @@ const emailWorker = new Worker('email-queue', async (job) => {
 });
 
 // Scraping worker
-const scrapingWorker = new Worker('scraping-queue', async (job) => {
+const scrapingWorker = new Worker(scrapingQueue.name, async (job) => {
   console.log(`Processing scraping job ${job.id}`);
   
   try {
-    const { searchQuery, maxResults } = job.data;
+    const { searchQuery, maxEmails } = job.data;
     
     // Start scraping job
     const results = await scrapingService.startScrapingJob(
       job.id,
       searchQuery,
-      maxResults
+      maxEmails
     );
 
     console.log(`Scraping job ${job.id} completed: ${results.length} profiles found`);
+    // Update job record with results
+    await EmailModel.updateScrapingJob(job.id, {
+      status: 'completed',
+      results,
+      completedAt: new Date()
+    });
     return results;
 
   } catch (error) {
-    console.error(`Scraping job ${job.id} failed:`, error);
+    console.error(`Error in scraping job:`, error);
+    // Update job status to failed
+    await EmailModel.updateScrapingJob(job.id, {
+      status: 'failed',
+      errorMessage: error.message,
+      completedAt: new Date()
+    });
+    
+    console.error(`Scraping job ${job.id} failed:`, error.message);
     throw error;
   }
 }, {

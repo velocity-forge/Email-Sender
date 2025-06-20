@@ -21,24 +21,17 @@ const ScrapingManager: React.FC = () => {
     fetchScrapedEmails();
   }, []);
 
-  useEffect(() => {
-    if (jobId) {
-      const interval = setInterval(() => {
-        checkJobStatus();
-      }, 3000);
-      return () => clearInterval(interval);
-    }
-  }, [jobId]);
-
   const fetchScrapedEmails = async () => {
     try {
-      const response = await fetch('http://localhost:3001/api/scraped-emails?limit=50');
+      const response = await fetch('http://localhost:3000/api/scraped-emails?limit=50');
       const data = await response.json();
       if (data.success) {
         setScrapedEmails(data.emails);
       }
     } catch (error) {
       console.error('Error fetching scraped emails:', error);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -55,13 +48,13 @@ const ScrapingManager: React.FC = () => {
     setLoading(true);
     
     try {
-      const response = await fetch('http://localhost:3001/api/scraping/start', {
+      const response = await fetch('http://localhost:3000/api/scraping/start', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          locations: locationList,
+          searchQuery: locationList[0],
           maxEmails,
         }),
       });
@@ -86,7 +79,7 @@ const ScrapingManager: React.FC = () => {
     if (!jobId) return;
     
     try {
-      const response = await fetch(`http://localhost:3001/api/jobs/${jobId}?queue=web_scraping`);
+      const response = await fetch(`http://localhost:3000/api/jobs/${jobId}?queue=web_scraping`);
       const data = await response.json();
       
       if (data.success) {
@@ -169,59 +162,84 @@ const ScrapingManager: React.FC = () => {
       </div>
 
       {/* Job Status */}
-      {jobStatus && (
+      {jobId && (
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">Scraping Job Status</h3>
           </div>
           <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-secondary-700">Status:</span>
-              <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                jobStatus.state === 'completed' ? 'bg-green-100 text-green-800' :
-                jobStatus.state === 'failed' ? 'bg-red-100 text-red-800' :
-                jobStatus.state === 'active' ? 'bg-blue-100 text-blue-800' :
-                'bg-yellow-100 text-yellow-800'
-              }`}>
-                {jobStatus.state}
-              </span>
+              <span className="text-sm font-medium text-secondary-700">Job ID:</span>
+              <span className="text-sm text-secondary-600">{jobId}</span>
             </div>
-            
-            {jobStatus.progress !== undefined && (
-              <div>
-                <div className="flex justify-between text-sm text-secondary-600 mb-1">
-                  <span>Progress</span>
-                  <span>{jobStatus.progress}%</span>
+
+            {jobStatus && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-secondary-700">Status:</span>
+                  <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                    jobStatus.state === 'completed' ? 'bg-green-100 text-green-800' :
+                    jobStatus.state === 'failed' ? 'bg-red-100 text-red-800' :
+                    jobStatus.state === 'active' ? 'bg-blue-100 text-blue-800' :
+                    'bg-yellow-100 text-yellow-800'
+                  }`}>
+                    {jobStatus.state}
+                  </span>
                 </div>
-                <div className="w-full bg-secondary-200 rounded-full h-2">
-                  <div
-                    className="bg-primary-600 h-2 rounded-full transition-all duration-300"
-                    style={{ width: `${jobStatus.progress}%` }}
-                  ></div>
-                </div>
-              </div>
+                
+                {jobStatus.progress !== undefined && (
+                  <div>
+                    <div className="flex justify-between text-sm text-secondary-600 mb-1">
+                      <span>Progress</span>
+                      <span>{jobStatus.progress}%</span>
+                    </div>
+                    <div className="w-full bg-secondary-200 rounded-full h-2">
+                      <div
+                        className="bg-primary-600 h-2 rounded-full transition-all duration-300"
+                        style={{ width: `${jobStatus.progress}%` }}
+                      ></div>
+                    </div>
+                  </div>
+                )}
+
+                {jobStatus.result && (
+                  <div className="bg-secondary-50 p-4 rounded-lg">
+                    <h4 className="font-medium text-secondary-900 mb-2">Results:</h4>
+                    <div className="text-sm text-secondary-700">
+                      <p>Total Emails Found: {jobStatus.result.totalEmails}</p>
+                      <p>Locations Scraped: {jobStatus.result.locations.join(', ')}</p>
+                    </div>
+                  </div>
+                )}
+
+                {jobStatus.logs && jobStatus.logs.length > 0 && (
+                  <div className="bg-secondary-50 p-4 rounded-lg">
+                    <h4 className="font-medium text-secondary-900 mb-2">Logs:</h4>
+                    <div className="text-sm text-secondary-700 max-h-32 overflow-y-auto">
+                      {jobStatus.logs.map((log: string, index: number) => (
+                        <div key={index} className="py-1">{log}</div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {jobStatus.state === 'failed' && jobStatus.failedReason && (
+                  <div className="text-red-600 bg-red-50 p-3 rounded-lg">
+                    <p className="font-bold">Error:</p>
+                    <p className="text-sm">{jobStatus.failedReason}</p>
+                  </div>
+                )}
+              </>
             )}
 
-            {jobStatus.result && (
-              <div className="bg-secondary-50 p-4 rounded-lg">
-                <h4 className="font-medium text-secondary-900 mb-2">Results:</h4>
-                <div className="text-sm text-secondary-700">
-                  <p>Total Emails Found: {jobStatus.result.totalEmails}</p>
-                  <p>Locations Scraped: {jobStatus.result.locations.join(', ')}</p>
-                </div>
-              </div>
-            )}
-
-            {jobStatus.logs && jobStatus.logs.length > 0 && (
-              <div className="bg-secondary-50 p-4 rounded-lg">
-                <h4 className="font-medium text-secondary-900 mb-2">Logs:</h4>
-                <div className="text-sm text-secondary-700 max-h-32 overflow-y-auto">
-                  {jobStatus.logs.map((log: string, index: number) => (
-                    <div key={index} className="py-1">{log}</div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div className="flex justify-end pt-2">
+              <button
+                onClick={checkJobStatus}
+                className="btn-secondary"
+              >
+                Refresh Status
+              </button>
+            </div>
           </div>
         </div>
       )}

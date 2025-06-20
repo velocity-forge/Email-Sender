@@ -1,5 +1,5 @@
 import { db } from '../config/database.js';
-import { emails, emailTemplates, emailJobs, scrapingJobs } from '../db/schema.js';
+import { emails, emailTemplates, emailJobs, scrapingJobs, scrapedEmails } from '../db/schema.ts';
 import { eq, desc, and, gte, lte } from 'drizzle-orm';
 
 export class EmailModel {
@@ -166,6 +166,7 @@ export class EmailModel {
   static async createScrapingJob(jobData) {
     try {
       const [job] = await db.insert(scrapingJobs).values(jobData).returning();
+      console.log('job', job);
       return job;
     } catch (error) {
       console.error('Error creating scraping job:', error);
@@ -202,6 +203,35 @@ export class EmailModel {
       return await db.select().from(scrapingJobs).orderBy(desc(scrapingJobs.createdAt));
     } catch (error) {
       console.error('Error fetching scraping jobs:', error);
+      throw error;
+    }
+  }
+
+  // Scraped Emails
+  static async createScrapedEmail(emailData) {
+    try {
+      const [email] = await db.insert(scrapedEmails).values(emailData).returning();
+      return email;
+    } catch (error) {
+      console.error('Error creating scraped email record:', error);
+      throw error;
+    }
+  }
+
+  static async getScrapedEmails(limit = 50) {
+    try {
+      return await db.select().from(scrapedEmails).orderBy(desc(scrapedEmails.createdAt)).limit(limit);
+    } catch (error) {
+      console.error('Error fetching scraped emails:', error);
+      throw error;
+    }
+  }
+
+  static async getScrapedEmailsByLocation(location, limit = 50) {
+    try {
+      return await db.select().from(scrapedEmails).where(eq(scrapedEmails.location, location)).orderBy(desc(scrapedEmails.createdAt)).limit(limit);
+    } catch (error) {
+      console.error('Error fetching scraped emails by location:', error);
       throw error;
     }
   }

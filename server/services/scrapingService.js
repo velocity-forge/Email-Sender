@@ -1,6 +1,7 @@
 import puppeteer from 'puppeteer';
 import { EmailModel } from '../models/Email.js';
 import dotenv from 'dotenv';
+import path from 'path';
 
 dotenv.config();
 
@@ -15,7 +16,8 @@ class ScrapingService {
   async initializeBrowser() {
     if (!this.browser) {
       this.browser = await puppeteer.launch({
-        headless: true,
+        headless: false,
+        userDataDir: path.resolve('./puppeteer_user_data'),
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
@@ -32,6 +34,7 @@ class ScrapingService {
   }
 
   async scrapeBraintrustTalent(searchQuery = '', maxResults = 100) {
+    console.log('searchQuery', searchQuery);
     const browser = await this.initializeBrowser();
     const page = await browser.newPage();
     
@@ -39,93 +42,553 @@ class ScrapingService {
       // Set user agent to avoid detection
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
       
+      console.log('\n ACTION REQUIRED: Please log in to your Google/Braintrust account in the new browser window. The script will continue once you navigate to the talent page.\n');
+
       // Navigate to Braintrust talent page
       await page.goto('https://app.usebraintrust.com/talent', {
         waitUntil: 'networkidle2',
-        timeout: 30000
+        timeout: 120000
       });
 
       // Wait for the page to load
       await page.waitForSelector('body', { timeout: 10000 });
 
-      // If there's a search query, try to find and fill search input
+      // If there's a search query, determine if it's a location and apply appropriate filtering
       if (searchQuery) {
-        try {
-          // Look for search input - this selector might need adjustment based on actual page structure
-          const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
-          if (searchInput) {
-            await searchInput.type(searchQuery);
-            await page.keyboard.press('Enter');
-            await page.waitForTimeout(2000);
+        // Check if the search query looks like a location (contains common location keywords)
+        const locationKeywords = ['united kingdom', 'canada', 'india', 'japan', 'china', 'london', 'toronto', 'mumbai', 'tokyo', 'beijing', 'california', 'texas', 'new york', 'united states', 'usa'];
+        const isLocation = locationKeywords.some(keyword => 
+          searchQuery.toLowerCase().includes(keyword.toLowerCase())
+        );
+
+        if (isLocation) {
+          console.log(`Detected location search: "${searchQuery}". Applying location filter...`);
+          
+          try {
+            // Clean up the location - take only the first location if multiple are provided
+            const cleanLocation = searchQuery.split(',')[0].trim();
+            console.log(`Using location: "${cleanLocation}"`);
+            
+            // Apply location filter using the UI interaction
+            await this.applyLocationFilter(page, cleanLocation);
+            console.log(`Successfully applied location filter for: ${cleanLocation}`);
+          } catch (error) {
+            console.error(`Failed to apply location filter for ${searchQuery}:`, error);
+            console.log('Falling back to regular search...');
+            
+            // Fallback to regular search if location filtering fails
+            try {
+              const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
+              if (searchInput) {
+                await searchInput.type(searchQuery);
+                await page.keyboard.press('Enter');
+                await page.waitForTimeout(2000);
+              }
+            } catch (searchError) {
+              console.log('Search input not found, proceeding without search');
+            }
           }
-        } catch (error) {
-          console.log('Search input not found, proceeding without search');
+        } else {
+          // Regular search query - use the existing search functionality
+          console.log(`Applying regular search for: "${searchQuery}"`);
+          try {
+            const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
+            if (searchInput) {
+              await searchInput.type(searchQuery);
+              await page.keyboard.press('Enter');
+              await page.waitForTimeout(2000);
+            }
+          } catch (error) {
+            console.log('Search input not found, proceeding without search');
+          }
         }
       }
 
-      // Extract talent profiles
-      const profiles = await page.evaluate((maxResults) => {
-        const results = [];
+      // Wait for results to load after any filtering
+      await page.waitForTimeout(3000);
+
+      const scrapedEmails = [];
+      let currentPage = 1;
+      let totalProfilesProcessed = 0;
+      
+      while (totalProfilesProcessed < maxResults) {
+        console.log(`Processing page ${currentPage}, profiles processed: ${totalProfilesProcessed}`);
         
-        // Look for profile cards or list items
-        const profileElements = document.querySelectorAll('.talent-card, .profile-card, .user-card, [data-testid*="talent"], [data-testid*="profile"]');
+        // Wait for talent cards to load
+        await page.waitForSelector('.style_talent-listing-card__link__7-HwD', { timeout: 10000 });
         
-        for (let i = 0; i < Math.min(profileElements.length, maxResults); i++) {
-          const element = profileElements[i];
+        // Get all talent profile links on current page
+        const profileLinks = await page.evaluate(() => {
+          const links = Array.from(document.querySelectorAll('.style_talent-listing-card__link__7-HwD'));
+          return links.map(link => link.href);
+        });
+        
+        console.log(`Found ${profileLinks.length} profiles on page ${currentPage}`);
+        
+        // Process each profile on the current page
+        for (let i = 0; i < profileLinks.length && totalProfilesProcessed < maxResults; i++) {
+          const profileUrl = profileLinks[i];
+          console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profileUrl}`);
           
-          // Extract name
-          const nameElement = element.querySelector('.name, .full-name, h3, h4, [data-testid*="name"]');
-          const name = nameElement ? nameElement.textContent.trim() : '';
-          
-          // Extract company
-          const companyElement = element.querySelector('.company, .organization, .employer, [data-testid*="company"]');
-          const company = companyElement ? companyElement.textContent.trim() : '';
-          
-          // Extract profile URL
-          const profileLink = element.querySelector('a[href*="/talent/"], a[href*="/profile/"]');
-          const profile = profileLink ? profileLink.href : '';
-          
-          // Try to extract email from various sources
-          let email = '';
-          
-          // Check for email in text content
-          const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
-          const textContent = element.textContent;
-          const emailMatches = textContent.match(emailRegex);
-          if (emailMatches) {
-            email = emailMatches[0];
-          }
-          
-          // Check for email in data attributes
-          if (!email) {
-            const emailAttr = element.getAttribute('data-email') || 
-                            element.getAttribute('data-user-email') ||
-                            element.querySelector('[data-email]')?.getAttribute('data-email');
-            if (emailAttr) {
-              email = emailAttr;
-            }
-          }
-          
-          if (email) {
-            results.push({
-              email,
-              name,
-              company,
-              profile
+          try {
+            // Navigate to individual profile page
+            await page.goto(profileUrl, { waitUntil: 'networkidle2' });
+            
+            // Look for GitHub link
+            const githubLink = await page.evaluate(() => {
+              const githubButton = document.querySelector('a[href*="github.com"][target="_blank"]');
+              return githubButton ? githubButton.href : null;
             });
+            
+            if (githubLink) {
+              console.log(`Found GitHub link: ${githubLink}`);
+              
+              // Open GitHub profile in new tab
+              const githubPage = await browser.newPage();
+              await githubPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+              await githubPage.goto(githubLink, { waitUntil: 'networkidle2' });
+              
+              // Look for repository links
+              const repoLinks = await githubPage.evaluate(() => {
+                const repos = Array.from(document.querySelectorAll('a[href*="/"][data-view-component="true"].Link'));
+                
+                // Filter for actual repository links (should contain username/repo pattern)
+                return repos
+                  .filter(repo => {
+                    const href = repo.getAttribute('href');
+                    // Check if it's a repository link (contains username/repo pattern)
+                    return href && 
+                           href.startsWith('/') && 
+                           !href.includes('?') && 
+                           !href.includes('#') &&
+                           href.split('/').length === 3 && // username/repo format
+                           !href.includes('github.com'); // Exclude full URLs
+                  })
+                  .map(repo => {
+                    const href = repo.getAttribute('href');
+                    // Convert relative URLs to absolute GitHub URLs
+                    return href.startsWith('/') ? `https://github.com${href}` : href;
+                  })
+                  .filter(href => href.includes('github.com'));
+              });
+              
+              if (repoLinks.length > 0) {
+                console.log(`Found ${repoLinks.length} repositories`);
+                
+                // Try to find email in commits from the first repository
+                const firstRepoUrl = repoLinks[0];
+                console.log(`Checking repository: ${firstRepoUrl}`);
+                
+                await githubPage.goto(firstRepoUrl, { waitUntil: 'networkidle2' });
+                
+                // Look for commits link
+                const commitsLink = await githubPage.evaluate(() => {
+                  const links = Array.from(document.querySelectorAll('a'));
+                  const commitsLink = links.find(link => 
+                    link.textContent.includes('commits') || 
+                    link.href.includes('/commits')
+                  );
+                  return commitsLink ? commitsLink.href : null;
+                });
+                
+                if (commitsLink) {
+                  console.log(`Found commits link: ${commitsLink}`);
+                  await githubPage.goto(commitsLink, { waitUntil: 'networkidle2' });
+                  
+                  // Find first commit link
+                  const firstCommitLink = await githubPage.evaluate(() => {
+                    const commitLinks = Array.from(document.querySelectorAll('a[href*="/commit/"]'));
+                    return commitLinks.length > 0 ? commitLinks[0].href : null;
+                  });
+                  
+                  if (firstCommitLink) {
+                    console.log(`Found commit link: ${firstCommitLink}`);
+                    
+                    // Navigate to commit page and add .patch to URL
+                    const patchUrl = firstCommitLink + '.patch';
+                    await githubPage.goto(patchUrl, { waitUntil: 'networkidle2' });
+                    
+                    // Extract email from patch content
+                    const email = await githubPage.evaluate(() => {
+                      const content = document.body.textContent;
+                      const emailMatch = content.match(/From: .*? <([^>]+@[^>]+)>/);
+                      return emailMatch ? emailMatch[1] : null;
+                    });
+                    
+                    if (email) {
+                      console.log(`Found email: ${email}`);
+                      scrapedEmails.push({
+                        email: email,
+                        name: '',
+                        company: '',
+                        profile: profileUrl,
+                        source: 'github_commit',
+                        location: searchQuery,
+                        github_url: githubLink,
+                        repo_url: firstRepoUrl,
+                        commit_url: firstCommitLink
+                      });
+                    } else {
+                      console.log('No email found in commit patch');
+                    }
+                  } else {
+                    console.log('No commit links found');
+                  }
+                } else {
+                  console.log('No commits link found');
+                }
+              } else {
+                console.log('No repositories found');
+              }
+              
+              await githubPage.close();
+            } else {
+              console.log('No GitHub link found on profile');
+            }
+            
+            totalProfilesProcessed++;
+            
+          } catch (profileError) {
+            console.error(`Error processing profile ${profileUrl}:`, profileError);
+            continue;
           }
         }
         
-        return results;
-      }, maxResults);
-
-      return profiles;
+        // Check if there are more pages
+        const hasNextPage = await page.evaluate(() => {
+          const nextButton = document.querySelector('button[aria-label="Go to next page"]');
+          return nextButton && !nextButton.disabled;
+        });
+        
+        if (hasNextPage && totalProfilesProcessed < maxResults) {
+          console.log('Moving to next page...');
+          await page.click('button[aria-label="Go to next page"]');
+          await page.waitForTimeout(2000);
+          currentPage++;
+        } else {
+          console.log('No more pages or reached max profiles limit');
+          break;
+        }
+      }
+      
+      console.log(`Scraping completed. Found ${scrapedEmails.length} emails from ${totalProfilesProcessed} profiles`);
+      return scrapedEmails;
 
     } catch (error) {
       console.error('Error scraping Braintrust:', error);
+      console.error('\nScraping failed. Please ensure you are logged in and can access the Braintrust talent page before running another job.');
       throw error;
-    } finally {
-      await page.close();
+    }
+  }
+
+  async scrapeBraintrustTalentEnhanced(searchQuery = '', maxResults = 100) {
+    console.log('Starting enhanced Braintrust talent scraping for:', searchQuery);
+    const browser = await this.initializeBrowser();
+    const page = await browser.newPage();
+    
+    try {
+      // Set user agent to avoid detection
+      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+      
+      console.log('\n ACTION REQUIRED: Please log in to your Google/Braintrust account in the new browser window. The script will continue once you navigate to the talent page.\n');
+
+      // Navigate to Braintrust talent page
+      await page.goto('https://app.usebraintrust.com/talent', {
+        waitUntil: 'networkidle2',
+        timeout: 120000
+      });
+
+      // Wait for the page to load completely
+      await page.waitForSelector('body', { timeout: 10000 });
+      await page.waitForTimeout(3000); // Additional wait to ensure page is fully loaded
+
+      // Apply location filter if searchQuery is a location
+      if (searchQuery) {
+        const locationKeywords = ['united kingdom', 'canada', 'india', 'japan', 'china', 'london', 'toronto', 'mumbai', 'tokyo', 'beijing', 'california', 'texas', 'new york', 'united states', 'usa'];
+        const isLocation = locationKeywords.some(keyword => 
+          searchQuery.toLowerCase().includes(keyword.toLowerCase())
+        );
+
+        if (isLocation) {
+          console.log(`Detected location search: "${searchQuery}". Applying location filter...`);
+          try {
+            const cleanLocation = searchQuery.split(',')[0].trim();
+            await this.applyLocationFilter(page, cleanLocation);
+            console.log(`Successfully applied location filter for: ${cleanLocation}`);
+          } catch (error) {
+            console.error(`Failed to apply location filter for ${searchQuery}:`, error);
+          }
+        }
+      }
+
+      // Wait for results to load
+      await page.waitForTimeout(3000);
+
+      const scrapedEmails = [];
+      let currentPage = 1;
+      let totalProfilesProcessed = 0;
+      
+      while (totalProfilesProcessed < maxResults) {
+        console.log(`Processing page ${currentPage}, profiles processed: ${totalProfilesProcessed}`);
+        
+        try {
+          // Wait for talent cards to load with retry logic
+          let profileLinks = [];
+          let retryCount = 0;
+          const maxRetries = 3;
+          
+          while (profileLinks.length === 0 && retryCount < maxRetries) {
+            try {
+              await page.waitForSelector('.style_talent-listing-card__link__7-HwD', { timeout: 10000 });
+              await page.waitForTimeout(2000); // Wait for dynamic content to load
+              
+              // Get all talent profile links on current page
+              profileLinks = await page.evaluate(() => {
+                const links = Array.from(document.querySelectorAll('.style_talent-listing-card__link__7-HwD'));
+                return links.map(link => link.href);
+              });
+              
+              if (profileLinks.length === 0) {
+                console.log(`No profile links found on attempt ${retryCount + 1}, retrying...`);
+                retryCount++;
+                await page.waitForTimeout(2000);
+              }
+            } catch (error) {
+              console.log(`Error finding profile links on attempt ${retryCount + 1}:`, error.message);
+              retryCount++;
+              await page.waitForTimeout(2000);
+            }
+          }
+          
+          if (profileLinks.length === 0) {
+            console.log('No profile links found after all retries, moving to next page or stopping');
+            break;
+          }
+          
+          console.log(`Found ${profileLinks.length} profiles on page ${currentPage}`);
+          
+          // Process each profile on the current page
+          for (let i = 0; i < profileLinks.length && totalProfilesProcessed < maxResults; i++) {
+            const profileUrl = profileLinks[i];
+            console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profileUrl}`);
+            
+            try {
+              // Navigate to individual profile page with proper error handling
+              await page.goto(profileUrl, { 
+                waitUntil: 'networkidle2',
+                timeout: 30000 
+              });
+              
+              // Wait for page to load completely
+              await page.waitForTimeout(2000);
+              
+              // Look for GitHub link with error handling
+              let githubLink = null;
+              try {
+                githubLink = await page.evaluate(() => {
+                  const githubButton = document.querySelector('a[href*="github.com"][target="_blank"]');
+                  return githubButton ? githubButton.href : null;
+                });
+              } catch (evalError) {
+                console.log('Error evaluating GitHub link:', evalError.message);
+                githubLink = null;
+              }
+              
+              if (githubLink) {
+                console.log(`Found GitHub link: ${githubLink}`);
+                
+                try {
+                  // Open GitHub profile in new tab
+                  const githubPage = await browser.newPage();
+                  await githubPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+                  await githubPage.goto(githubLink, { 
+                    waitUntil: 'networkidle2',
+                    timeout: 30000 
+                  });
+                  
+                  // Wait for GitHub page to load
+                  await githubPage.waitForTimeout(2000);
+                  
+                  // Look for repository links with error handling
+                  let repoLinks = [];
+                  try {
+                    repoLinks = await githubPage.evaluate(() => {
+                      // More specific selector for repository links
+                      const repos = Array.from(document.querySelectorAll('a[href*="/"][data-view-component="true"].Link'));
+                      
+                      // Filter for actual repository links (should contain username/repo pattern)
+                      return repos
+                        .filter(repo => {
+                          const href = repo.getAttribute('href');
+                          // Check if it's a repository link (contains username/repo pattern)
+                          return href && 
+                                 href.startsWith('/') && 
+                                 !href.includes('?') && 
+                                 !href.includes('#') &&
+                                 href.split('/').length === 3 && // username/repo format
+                                 !href.includes('github.com'); // Exclude full URLs
+                        })
+                        .map(repo => {
+                          const href = repo.getAttribute('href');
+                          // Convert relative URLs to absolute GitHub URLs
+                          return href.startsWith('/') ? `https://github.com${href}` : href;
+                        })
+                        .filter(href => href.includes('github.com'));
+                    });
+                  } catch (evalError) {
+                    console.log('Error evaluating repository links:', evalError.message);
+                  }
+                  
+                  if (repoLinks.length > 0) {
+                    console.log(`Found ${repoLinks.length} repositories`);
+                    
+                    // Try to find email in commits from the first repository
+                    const firstRepoUrl = repoLinks[0];
+                    console.log(`Checking repository: ${firstRepoUrl}`);
+                    
+                    await githubPage.goto(firstRepoUrl, { 
+                      waitUntil: 'networkidle2',
+                      timeout: 30000 
+                    });
+                    await githubPage.waitForTimeout(2000);
+                    
+                    // Look for commits link with error handling
+                    let commitsLink = null;
+                    try {
+                      commitsLink = await githubPage.evaluate(() => {
+                        const links = Array.from(document.querySelectorAll('a'));
+                        const commitsLink = links.find(link => 
+                          link.textContent.includes('commits') || 
+                          link.href.includes('/commits')
+                        );
+                        return commitsLink ? commitsLink.href : null;
+                      });
+                    } catch (evalError) {
+                      console.log('Error evaluating commits link:', evalError.message);
+                    }
+                    
+                    if (commitsLink) {
+                      console.log(`Found commits link: ${commitsLink}`);
+                      await githubPage.goto(commitsLink, { 
+                        waitUntil: 'networkidle2',
+                        timeout: 30000 
+                      });
+                      await githubPage.waitForTimeout(2000);
+                      
+                      // Find first commit link with error handling
+                      let firstCommitLink = null;
+                      try {
+                        firstCommitLink = await githubPage.evaluate(() => {
+                          const commitLinks = Array.from(document.querySelectorAll('a[href*="/commit/"]'));
+                          return commitLinks.length > 0 ? commitLinks[0].href : null;
+                        });
+                      } catch (evalError) {
+                        console.log('Error evaluating commit links:', evalError.message);
+                      }
+                      
+                      if (firstCommitLink) {
+                        console.log(`Found commit link: ${firstCommitLink}`);
+                        
+                        // Navigate to commit page and add .patch to URL
+                        const patchUrl = firstCommitLink + '.patch';
+                        await githubPage.goto(patchUrl, { 
+                          waitUntil: 'networkidle2',
+                          timeout: 30000 
+                        });
+                        await githubPage.waitForTimeout(2000);
+                        
+                        // Extract email from patch content with error handling
+                        let email = null;
+                        try {
+                          email = await githubPage.evaluate(() => {
+                            const content = document.body.textContent;
+                            const emailMatch = content.match(/From: .*? <([^>]+@[^>]+)>/);
+                            return emailMatch ? emailMatch[1] : null;
+                          });
+                        } catch (evalError) {
+                          console.log('Error extracting email from patch:', evalError.message);
+                        }
+                        
+                        if (email) {
+                          console.log(`Found email: ${email}`);
+                          scrapedEmails.push({
+                            email: email,
+                            name: '',
+                            company: '',
+                            profile: profileUrl,
+                            source: 'github_commit',
+                            location: searchQuery,
+                            github_url: githubLink,
+                            repo_url: firstRepoUrl,
+                            commit_url: firstCommitLink
+                          });
+                        } else {
+                          console.log('No email found in commit patch');
+                        }
+                      } else {
+                        console.log('No commit links found');
+                      }
+                    } else {
+                      console.log('No commits link found');
+                    }
+                  } else {
+                    console.log('No repositories found');
+                  }
+                  
+                  await githubPage.close();
+                } catch (githubError) {
+                  console.error('Error processing GitHub profile:', githubError.message);
+                }
+              } else {
+                console.log('No GitHub link found on profile');
+              }
+              
+              totalProfilesProcessed++;
+              
+            } catch (profileError) {
+              console.error(`Error processing profile ${profileUrl}:`, profileError.message);
+              continue;
+            }
+          }
+          
+          // Check if there are more pages with error handling
+          let hasNextPage = false;
+          try {
+            hasNextPage = await page.evaluate(() => {
+              const nextButton = document.querySelector('button[aria-label="Go to next page"]');
+              return nextButton && !nextButton.disabled;
+            });
+          } catch (evalError) {
+            console.log('Error checking for next page:', evalError.message);
+          }
+          
+          if (hasNextPage && totalProfilesProcessed < maxResults) {
+            console.log('Moving to next page...');
+            try {
+              await page.click('button[aria-label="Go to next page"]');
+              await page.waitForTimeout(3000);
+              currentPage++;
+            } catch (navError) {
+              console.error('Error navigating to next page:', navError.message);
+              break;
+            }
+          } else {
+            console.log('No more pages or reached max profiles limit');
+            break;
+          }
+          
+        } catch (pageError) {
+          console.error(`Error processing page ${currentPage}:`, pageError.message);
+          break;
+        }
+      }
+      
+      console.log(`Scraping completed. Found ${scrapedEmails.length} emails from ${totalProfilesProcessed} profiles`);
+      return scrapedEmails;
+
+    } catch (error) {
+      console.error('Error in enhanced Braintrust scraping:', error);
+      throw error;
     }
   }
 
@@ -167,8 +630,6 @@ class ScrapingService {
     } catch (error) {
       console.error('Error scraping GitHub from profile:', error);
       return null;
-    } finally {
-      await page.close();
     }
   }
 
@@ -207,73 +668,40 @@ class ScrapingService {
     } catch (error) {
       console.error('Error scraping GitHub emails:', error);
       return [];
-    } finally {
-      await page.close();
     }
   }
 
   async startScrapingJob(jobId, searchQuery = '', maxResults = 100) {
     try {
-      // Create scraping job record
-      const jobData = {
-        jobId,
+      // Update job status to 'running'
+      await EmailModel.updateScrapingJob(jobId, {
         status: 'running',
-        targetUrl: 'https://app.usebraintrust.com/talent',
-        searchQuery,
-        maxResults,
         startedAt: new Date()
-      };
+      });
 
-      await EmailModel.createScrapingJob(jobData);
+      console.log(`Starting enhanced scraping job with query: "${searchQuery}"`);
 
-      // Start scraping
-      const profiles = await this.scrapeBraintrustTalent(searchQuery, maxResults);
+      // Use the enhanced scrapeBraintrustTalent method that implements the complete workflow
+      const profiles = await this.scrapeBraintrustTalentEnhanced(searchQuery, maxResults);
       
-      // For each profile, try to get GitHub info and emails
-      const enrichedProfiles = [];
-      
-      for (const profile of profiles) {
-        let emails = [profile.email];
-        
-        // If we have a profile URL, try to get GitHub info
-        if (profile.profile) {
-          const githubInfo = await this.scrapeGitHubFromProfile(profile.profile);
-          
-          if (githubInfo && githubInfo.githubUrl) {
-            const githubEmails = await this.scrapeGitHubEmails(githubInfo.githubUrl);
-            emails = [...new Set([...emails, ...githubEmails])];
-            
-            profile.githubUrl = githubInfo.githubUrl;
-          }
-        }
-        
-        // Add all found emails to the profile
-        profile.emails = emails.filter(email => email && email.trim() !== '');
-        
-        if (profile.emails.length > 0) {
-          enrichedProfiles.push(profile);
-        }
-      }
+      console.log(`Enhanced scraping completed. Found ${profiles.length} profiles with emails.`);
 
       // Update job with results
       await EmailModel.updateScrapingJob(jobId, {
         status: 'completed',
-        results: enrichedProfiles,
+        results: profiles,
         completedAt: new Date()
       });
 
-      return enrichedProfiles;
+      return profiles;
 
     } catch (error) {
-      console.error('Error in scraping job:', error);
-      
-      // Update job with error
+      console.error('Error in enhanced scraping job:', error);
       await EmailModel.updateScrapingJob(jobId, {
         status: 'failed',
-        errorMessage: error.message,
-        completedAt: new Date()
+        errorMessage: `Error during enhanced scraping process: ${error.message}`,
+        completedAt: new Date(),
       });
-      
       throw error;
     }
   }
@@ -286,12 +714,231 @@ class ScrapingService {
     return await EmailModel.getAllScrapingJobs();
   }
 
+  async updateJobProgress(jobId, progress) {
+    // Implementation of updateJobProgress method
+  }
+
   async closeBrowser() {
-    if (this.browser) {
-      await this.browser.close();
-      this.browser = null;
+    // This function will now do nothing, to keep the browser open.
+    console.log('Browser window is being kept open for persistent sessions.');
+  }
+
+  async scrapeMultipleLocations(locations = []) {
+    const browser = await this.initializeBrowser();
+    const page = await browser.newPage();
+    const allEmails = [];
+    
+    try {
+      // Set user agent to avoid detection
+      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+      
+      console.log('\n ACTION REQUIRED: Please log in to your account in the new browser window. The script will continue once you navigate to the talent page.\n');
+
+      // Navigate to the talent page
+      await page.goto('https://app.usebraintrust.com/talent', {
+        waitUntil: 'networkidle2',
+        timeout: 120000
+      });
+
+      // Wait for the page to load
+      await page.waitForSelector('body', { timeout: 10000 });
+
+      // Process each location
+      for (const location of locations) {
+        console.log(`Processing location: ${location}`);
+        
+        try {
+          // Apply location filter
+          await this.applyLocationFilter(page, location);
+          
+          // Wait for results to load
+          await page.waitForTimeout(3000);
+          
+          // Extract emails from current location
+          const locationEmails = await this.extractEmailsFromPage(page, location);
+          allEmails.push(...locationEmails);
+          
+          console.log(`Found ${locationEmails.length} emails for location: ${location}`);
+          
+        } catch (error) {
+          console.error(`Error processing location ${location}:`, error);
+          // Continue with next location
+        }
+      }
+
+      return allEmails;
+
+    } catch (error) {
+      console.error('Error in scrapeMultipleLocations:', error);
+      throw error;
+    }
+  }
+
+  async applyLocationFilter(page, location) {
+    try {
+      // Look for location button - find button containing span with title="Location"
+      const locationButton = await page.evaluate(() => {
+        const locationSpan = document.querySelector('span[title="Location"]');
+        if (locationSpan) {
+          return locationSpan.closest('button');
+        }
+        return null;
+      });
+      
+      if (locationButton) {
+        console.log('Found location button, clicking...');
+        await page.click('span[title="Location"]');
+      } else {
+        console.log('Location button not found, trying alternative selectors...');
+        // Try alternative selectors based on the HTML structure you provided
+        const alternativeSelectors = [
+          'button:has(svg[viewBox="0 0 11 14"])',
+          'button:has(.style_button__icon__N0xIj)',
+          '[data-testid="location-filter"]',
+          'button[title="Location"]'
+        ];
+        
+        for (const selector of alternativeSelectors) {
+          const button = await page.$(selector);
+          if (button) {
+            console.log(`Found location button with selector: ${selector}`);
+            await button.click();
+            break;
+          }
+        }
+      }
+
+      // Wait for the location popup to appear
+      await page.waitForSelector('.style_popover-content__9uguX, [data-testid="multiple-location-field"], .MuiAutocomplete-root', { 
+        timeout: 10000 
+      });
+
+      // Wait a bit for the popup to fully load
+      await page.waitForTimeout(1000);
+
+      // Find the location input field
+      const locationInput = await page.$('#location, .MuiAutocomplete-input');
+      
+      if (!locationInput) {
+        throw new Error('Location input field not found');
+      }
+
+      // Clear the input and type the location
+      await locationInput.click();
+      await locationInput.type(location);
+      
+      // Wait for suggestions to appear
+      await page.waitForTimeout(1000);
+      
+      // Press Enter to select the first suggestion
+      await page.keyboard.press('Enter');
+      
+      // Wait for the selection to be applied
+      await page.waitForTimeout(1000);
+
+      // Look for and click the Apply button
+      const applyButton = await page.evaluate(() => {
+        const buttons = Array.from(document.querySelectorAll('.css-8az1x, button[type="button"]'));
+        console.log('buttons', buttons);
+        const applyButton = buttons.find(button => {
+          // Get the text content and clean it up
+          const text = button.textContent.trim();
+          // Check if the text starts with "Apply" (ignoring any trailing content from child elements)
+          return text.startsWith('Apply');
+        });
+        return applyButton;
+      });
+      
+      if (applyButton) {
+        await page.evaluate(() => {
+          const buttons = Array.from(document.querySelectorAll('.css-8az1x, button[type="button"]'));
+          const applyButton = buttons.find(button => {
+            const text = button.textContent.trim();
+            return text.startsWith('Apply');
+          });
+          if (applyButton) {
+            applyButton.click();
+          }
+        });
+        console.log(`Applied location filter: ${location}`);
+      } else {
+        console.log('Apply button not found, location filter may have been applied automatically');
+      }
+
+      // Wait for the filter to be applied and results to load
+      await page.waitForTimeout(3000);
+
+    } catch (error) {
+      console.error(`Error applying location filter for ${location}:`, error);
+      throw error;
+    }
+  }
+
+  async extractEmailsFromPage(page, location) {
+    try {
+      const emails = await page.evaluate((location) => {
+        const results = [];
+        
+        // Look for profile cards or list items
+        const profileElements = document.querySelectorAll('.talent-card, .profile-card, .user-card, [data-testid*="talent"], [data-testid*="profile"], .css-1oi6jqs');
+        
+        for (const element of profileElements) {
+          // Extract name
+          const nameElement = element.querySelector('.name, .full-name, h3, h4, [data-testid*="name"]');
+          const name = nameElement ? nameElement.textContent.trim() : '';
+          
+          // Extract company
+          const companyElement = element.querySelector('.company, .organization, .employer, [data-testid*="company"]');
+          const company = companyElement ? companyElement.textContent.trim() : '';
+          
+          // Extract profile URL
+          const profileLink = element.querySelector('a[href*="/talent/"], a[href*="/profile/"]');
+          const profile = profileLink ? profileLink.href : '';
+          
+          // Try to extract email from various sources
+          let email = '';
+          
+          // Check for email in text content
+          const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
+          const textContent = element.textContent;
+          const emailMatches = textContent.match(emailRegex);
+          if (emailMatches) {
+            email = emailMatches[0];
+          }
+          
+          // Check for email in data attributes
+          if (!email) {
+            const emailAttr = element.getAttribute('data-email') || 
+                            element.getAttribute('data-user-email') ||
+                            element.querySelector('[data-email]')?.getAttribute('data-email');
+            if (emailAttr) {
+              email = emailAttr;
+            }
+          }
+          
+          if (email) {
+            results.push({
+              email,
+              name,
+              company,
+              profile,
+              source: 'web_scraping',
+              location: location
+            });
+          }
+        }
+        
+        return results;
+      }, location);
+
+      return emails;
+
+    } catch (error) {
+      console.error(`Error extracting emails for location ${location}:`, error);
+      return [];
     }
   }
 }
 
-export default new ScrapingService(); 
+const scrapingService = new ScrapingService();
+export default scrapingService; 

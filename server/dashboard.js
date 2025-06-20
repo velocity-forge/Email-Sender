@@ -68,7 +68,7 @@ function init() {
     dashboardBasePath,
     basicAuth({
       users: {
-        [process.env.QUEUES_DASHBOARD_USER || 'admin']: process.env.QUEUES_DASHBOARD_PASSWORD || 'admin123'
+        [process.env.QUEUES_DASHBOARD_USER]: process.env.QUEUES_DASHBOARD_PASSWORD 
       },
       challenge: true,
       realm: 'email-sender-dashboard',
@@ -80,8 +80,8 @@ function init() {
   
   server = app.listen(port, () => {
     console.log(`BullMQ Dashboard started at http://0.0.0.0:${port}`);
-    console.log(`Username: ${process.env.QUEUES_DASHBOARD_USER || 'admin'}`);
-    console.log(`Password: ${process.env.QUEUES_DASHBOARD_PASSWORD || 'admin123'}`);
+    console.log(`Username: ${process.env.QUEUES_DASHBOARD_USER}`);
+    console.log(`Password: ${process.env.QUEUES_DASHBOARD_PASSWORD}`);
   });
 }
 

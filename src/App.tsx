@@ -17,7 +17,7 @@ function App() {
 
   const fetchStats = async () => {
     try {
-      const response = await fetch('http://localhost:3001/api/stats/emails');
+      const response = await fetch('http://localhost:3000/api/stats/emails');
       const data = await response.json();
       if (data.success) {
         setStats(data.stats);

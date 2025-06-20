@@ -1,11 +1,16 @@
 import { z } from 'zod';
 import scrapingService from '../services/scrapingService.js';
-import { Email } from '../models/Email.js';
+import { EmailModel } from '../models/Email.js';
 
 export const scrapingJobSchema = z.object({
-  locations: z.array(z.string()),
+  searchQuery: z.string().optional(),
   maxEmails: z.number().optional(),
   userId: z.string().optional(),
+}).refine((data) => {
+  // searchQuery must be provided
+  return data.searchQuery && data.searchQuery.trim() !== '';
+}, {
+  message: "searchQuery must be provided"
 });
 
 export const scrapingJobResponseSchema = z.object({
@@ -16,7 +21,7 @@ export const scrapingJobResponseSchema = z.object({
     location: z.string().optional(),
     githubUrl: z.string().optional(),
   })),
-  locations: z.array(z.string()),
+  searchQuery: z.string(),
 });
 
 const REQUEST_TIMEOUT = 1800000; // 30 minutes
@@ -43,22 +48,28 @@ export const worker = async (job) => {
   
   try {
     await job.updateProgress(20);
-    await job.log(`Starting to scrape ${data.locations.length} locations`);
+    await job.log(`Starting scraping with query: "${data.searchQuery}"`);
     
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+    // Use the enhanced startScrapingJob method that handles both regular search and location-based search
+    const enrichedProfiles = await scrapingService.startScrapingJob(
+      job.id,
+      data.searchQuery,
+      data.maxEmails || 100
+    );
     
-    // Scrape multiple locations
-    scrapedEmails = await scrapingService.scrapeMultipleLocations(data.locations);
-    
-    clearTimeout(timeoutId);
+    // Convert profiles to the expected email format
+    scrapedEmails = enrichedProfiles.map(profile => ({
+      email: profile.email,
+      name: profile.name || '',
+      company: profile.company || '',
+      profile: profile.profile || '',
+      location: profile.location || '',
+      source: profile.source || 'web_scraping',
+      githubUrl: profile.githubUrl || null
+    }));
     
   } catch (error) {
-    const isTimeout = error.name === 'AbortError';
-    const errorMessage = isTimeout 
-      ? `Scraping job timed out after ${REQUEST_TIMEOUT / 1000} seconds`
-      : `Failed to scrape emails: ${error.message}`;
-    
+    const errorMessage = `Failed to scrape emails: ${error.message}`;
     await job.log(errorMessage);
     await job.updateProgress(100);
     throw new Error(errorMessage);
@@ -72,10 +83,36 @@ export const worker = async (job) => {
     scrapedEmails = scrapedEmails.slice(0, data.maxEmails);
   }
   
+  // Save scraped emails to database
+  try {
+    await job.log("Saving scraped emails to database");
+    for (const emailData of scrapedEmails) {
+      try {
+        await EmailModel.createScrapedEmail({
+          email: emailData.email,
+          name: emailData.name || '',
+          company: emailData.company || '',
+          profile: emailData.profile || '',
+          location: emailData.location || '',
+          source: emailData.source || 'web_scraping',
+          githubUrl: emailData.githubUrl || null,
+          scrapedAt: new Date()
+        });
+      } catch (dbError) {
+        await job.log(`Failed to save email ${emailData.email}: ${dbError.message}`);
+        // Continue with other emails
+      }
+    }
+    await job.log(`Successfully saved ${scrapedEmails.length} emails to database`);
+  } catch (error) {
+    await job.log(`Error saving emails to database: ${error.message}`);
+    // Don't fail the job if database save fails
+  }
+  
   const responseData = {
     totalEmails: scrapedEmails.length,
     scrapedEmails,
-    locations: data.locations,
+    searchQuery: data.searchQuery,
   };
   
   try {
@@ -89,7 +126,7 @@ export const worker = async (job) => {
     throw new Error(errorMessage);
   }
   
-  await job.log(`Scraping completed. Found ${scrapedEmails.length} emails from ${data.locations.length} locations`);
+  await job.log(`Scraping completed. Found ${scrapedEmails.length} emails for query: "${data.searchQuery}"`);
   await job.updateProgress(100);
   
   return responseData;

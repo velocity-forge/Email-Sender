@@ -70,7 +70,7 @@ Before running this application, make sure you have the following installed:
    Edit `.env` file with your configuration:
    ```env
    # Server Configuration
-   PORT=3001
+   PORT=3000
    NODE_ENV=development
 
    # Redis Configuration
@@ -179,9 +179,9 @@ Or run services individually:
 ## Access Points
 
 - **Frontend Application**: http://localhost:5173
-- **Backend API**: http://localhost:3001
+- **Backend API**: http://localhost:3000
 - **BullMQ Dashboard**: http://localhost:4000 (admin/admin123)
-- **Health Check**: http://localhost:3001/health
+- **Health Check**: http://localhost:3000/health
 
 ## API Endpoints
 
