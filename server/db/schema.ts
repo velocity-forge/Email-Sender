@@ -6,10 +6,9 @@ export const emailTemplates = pgTable('email_templates', {
   id: serial('id').primaryKey(),
   name: text('name').notNull(),
   subject: text('subject').notNull(),
-  body: text('body').notNull(),
-  variables: jsonb('variables').$type<Record<string, string>>().default({}),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  content: text('content').notNull(),
+  created_at: timestamp('created_at').defaultNow().notNull(),
+  updated_at: timestamp('updated_at').defaultNow().notNull(),
 });
 
 // Emails table for tracking sent emails

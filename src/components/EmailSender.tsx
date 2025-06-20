@@ -16,23 +16,30 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
   const [subject, setSubject] = useState<string>('');
   const [content, setContent] = useState<string>('');
   const [selectedTemplate, setSelectedTemplate] = useState<number | null>(null);
+  const [selectedEmailConfig, setSelectedEmailConfig] = useState<string>('');
   const [templates, setTemplates] = useState<Template[]>([]);
   const [loading, setLoading] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [jobStatus, setJobStatus] = useState<any>(null);
+  const [sendingProgress, setSendingProgress] = useState<{ current: number; total: number } | null>(null);
+
+  // Hardcoded email configurations
+  const emailConfigs = [
+    {
+      email: "win930107@gmail.com",
+      name: "Rajesh Patel",
+      location: "Singapore",
+      pass: "nsag kapj faok fzcl",
+    },
+    {
+      email: "founder960107@gmail.com",
+      name: "Rajesh Patel",
+      location: "Singapore",
+      pass: "ojmp wemq yvcr ziay",
+    },
+  ];
 
   useEffect(() => {
     fetchTemplates();
   }, []);
-
-  useEffect(() => {
-    if (jobId) {
-      const interval = setInterval(() => {
-        checkJobStatus();
-      }, 2000);
-      return () => clearInterval(interval);
-    }
-  }, [jobId]);
 
   const fetchTemplates = async () => {
     try {
@@ -40,6 +47,8 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
       const data = await response.json();
       if (data.success) {
         setTemplates(data.templates);
+      } else {
+        console.error('Error fetching templates:', data.error);
       }
     } catch (error) {
       console.error('Error fetching templates:', error);
@@ -75,28 +84,42 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
       return;
     }
 
+    if (!selectedEmailConfig) {
+      alert('Please select an email configuration');
+      return;
+    }
+
     setLoading(true);
+    setSendingProgress({ current: 0, total: emailList.length });
     
     try {
-      const response = await fetch('http://localhost:3000/api/emails/send', {
+      const selectedConfig = emailConfigs.find(config => config.email === selectedEmailConfig);
+      
+      const response = await fetch('http://localhost:3000/api/send-emails', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          emails: emailList,
-          subject,
-          content,
           templateId: selectedTemplate || undefined,
+          recipients: emailList,
+          variables: {},
+          emailConfigs: selectedConfig ? [selectedConfig] : [],
         }),
       });
 
       const data = await response.json();
       
       if (data.success) {
-        setJobId(data.jobId);
-        alert('Email sending job queued successfully!');
+        alert(`Email sending job queued successfully! Job ID: ${data.jobId}`);
         onEmailSent();
+        
+        // Reset form
+        setEmails('');
+        setSubject('');
+        setContent('');
+        setSelectedTemplate(null);
+        setSelectedEmailConfig('');
       } else {
         alert('Error: ' + data.error);
       }
@@ -105,25 +128,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
       alert('Error sending emails. Please try again.');
     } finally {
       setLoading(false);
-    }
-  };
-
-  const checkJobStatus = async () => {
-    if (!jobId) return;
-    
-    try {
-      const response = await fetch(`http://localhost:3000/api/jobs/${jobId}?queue=email_sending`);
-      const data = await response.json();
-      
-      if (data.success) {
-        setJobStatus(data.job);
-        
-        if (data.job.state === 'completed' || data.job.state === 'failed') {
-          setJobId(null);
-        }
-      }
-    } catch (error) {
-      console.error('Error checking job status:', error);
+      setSendingProgress(null);
     }
   };
 
@@ -136,6 +141,29 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
+          {/* Email Configuration Selection */}
+          <div>
+            <label className="block text-sm font-medium text-secondary-700 mb-2">
+              From Email Address
+            </label>
+            <select
+              value={selectedEmailConfig}
+              onChange={(e) => setSelectedEmailConfig(e.target.value)}
+              className="input-field"
+              required
+            >
+              <option value="">Select email address...</option>
+              {emailConfigs.map((config) => (
+                <option key={config.email} value={config.email}>
+                  {config.email} ({config.name} - {config.location})
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-sm text-secondary-500">
+              Choose which email address to send from
+            </p>
+          </div>
+
           {/* Template Selection */}
           <div>
             <label className="block text-sm font-medium text-secondary-700 mb-2">
@@ -216,61 +244,23 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
         </form>
       </div>
 
-      {/* Job Status */}
-      {jobStatus && (
+      {/* Sending Progress */}
+      {sendingProgress && (
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">Job Status</h3>
+            <h3 className="card-title">Sending Progress</h3>
           </div>
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-secondary-700">Status:</span>
-              <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                jobStatus.state === 'completed' ? 'bg-green-100 text-green-800' :
-                jobStatus.state === 'failed' ? 'bg-red-100 text-red-800' :
-                jobStatus.state === 'active' ? 'bg-blue-100 text-blue-800' :
-                'bg-yellow-100 text-yellow-800'
-              }`}>
-                {jobStatus.state}
-              </span>
+            <div className="flex justify-between text-sm text-secondary-600 mb-1">
+              <span>Progress</span>
+              <span>{sendingProgress.current} / {sendingProgress.total}</span>
             </div>
-            
-            {jobStatus.progress !== undefined && (
-              <div>
-                <div className="flex justify-between text-sm text-secondary-600 mb-1">
-                  <span>Progress</span>
-                  <span>{jobStatus.progress}%</span>
-                </div>
-                <div className="w-full bg-secondary-200 rounded-full h-2">
-                  <div
-                    className="bg-primary-600 h-2 rounded-full transition-all duration-300"
-                    style={{ width: `${jobStatus.progress}%` }}
-                  ></div>
-                </div>
-              </div>
-            )}
-
-            {jobStatus.result && (
-              <div className="bg-secondary-50 p-4 rounded-lg">
-                <h4 className="font-medium text-secondary-900 mb-2">Results:</h4>
-                <div className="text-sm text-secondary-700">
-                  <p>Total: {jobStatus.result.totalEmails}</p>
-                  <p>Sent: {jobStatus.result.sentEmails}</p>
-                  <p>Failed: {jobStatus.result.failedEmails}</p>
-                </div>
-              </div>
-            )}
-
-            {jobStatus.logs && jobStatus.logs.length > 0 && (
-              <div className="bg-secondary-50 p-4 rounded-lg">
-                <h4 className="font-medium text-secondary-900 mb-2">Logs:</h4>
-                <div className="text-sm text-secondary-700 max-h-32 overflow-y-auto">
-                  {jobStatus.logs.map((log: string, index: number) => (
-                    <div key={index} className="py-1">{log}</div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div className="w-full bg-secondary-200 rounded-full h-2">
+              <div
+                className="bg-primary-600 h-2 rounded-full transition-all duration-300"
+                style={{ width: `${(sendingProgress.current / sendingProgress.total) * 100}%` }}
+              ></div>
+            </div>
           </div>
         </div>
       )}
