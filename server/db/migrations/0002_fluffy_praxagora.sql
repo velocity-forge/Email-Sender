@@ -39,6 +39,26 @@ CREATE TABLE IF NOT EXISTS "emails" (
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "scraped_emails" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"email" text NOT NULL,
+	"name" text,
+	"company" text,
+	"profile" text,
+	"source" text NOT NULL,
+	"location" text,
+	"skills" text,
+	"search_location" text,
+	"page" integer,
+	"github_url" text,
+	"repo_url" text,
+	"commit_url" text,
+	"profile_url" text,
+	"scraped_at" timestamp DEFAULT now() NOT NULL,
+	"metadata" jsonb DEFAULT '{}'::jsonb,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "scraping_jobs" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"job_id" text NOT NULL,

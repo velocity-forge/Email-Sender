@@ -92,16 +92,16 @@ class ScrapingService {
           // Regular search query - use the existing search functionality
           console.log(`Applying regular search for: "${searchQuery}"`);
           try {
-            const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
-            if (searchInput) {
-              await searchInput.type(searchQuery);
-              await page.keyboard.press('Enter');
-              await page.waitForTimeout(2000);
-            }
-          } catch (error) {
-            console.log('Search input not found, proceeding without search');
+          const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
+          if (searchInput) {
+            await searchInput.type(searchQuery);
+            await page.keyboard.press('Enter');
+            await page.waitForTimeout(2000);
           }
+        } catch (error) {
+          console.log('Search input not found, proceeding without search');
         }
+      }
       }
 
       // Wait for results to load after any filtering
@@ -220,13 +220,11 @@ class ScrapingService {
                       scrapedEmails.push({
                         email: email,
                         name: '',
-                        company: '',
-                        profile: profileUrl,
-                        source: 'github_commit',
                         location: searchQuery,
-                        github_url: githubLink,
-                        repo_url: firstRepoUrl,
-                        commit_url: firstCommitLink
+                        skills: '',
+                        search_location: searchQuery,
+                        page: currentPage,
+                        profile_url: profileUrl
                       });
                     } else {
                       console.log('No email found in commit patch');
@@ -281,8 +279,8 @@ class ScrapingService {
     }
   }
 
-  async scrapeBraintrustTalentEnhanced(searchQuery = '', maxResults = 100) {
-    console.log('Starting enhanced Braintrust talent scraping for:', searchQuery);
+  async scrapeBraintrustTalentEnhanced(searchQuery = '', maxResults = 100, pageNumber = 1) {
+    console.log('Starting enhanced Braintrust talent scraping for:', searchQuery, 'page:', pageNumber);
     const browser = await this.initializeBrowser();
     const page = await browser.newPage();
     
@@ -293,7 +291,9 @@ class ScrapingService {
       console.log('\n ACTION REQUIRED: Please log in to your Google/Braintrust account in the new browser window. The script will continue once you navigate to the talent page.\n');
 
       // Navigate to Braintrust talent page
-      await page.goto('https://app.usebraintrust.com/talent', {
+      let talentUrl = 'https://app.usebraintrust.com/talent';
+      
+      await page.goto(talentUrl, {
         waitUntil: 'networkidle2',
         timeout: 120000
       });
@@ -315,17 +315,36 @@ class ScrapingService {
             const cleanLocation = searchQuery.split(',')[0].trim();
             await this.applyLocationFilter(page, cleanLocation);
             console.log(`Successfully applied location filter for: ${cleanLocation}`);
+            
+            // Wait for the URL to update after applying filter
+            await page.waitForTimeout(3000);
           } catch (error) {
             console.error(`Failed to apply location filter for ${searchQuery}:`, error);
           }
         }
       }
 
+      // Now append page parameter to the current URL
+      if (pageNumber > 1) {
+        const currentUrl = page.url();
+        const separator = currentUrl.includes('?') ? '&' : '?';
+        const newUrl = `${currentUrl}${separator}page=${pageNumber}`;
+        console.log(`Navigating to page ${pageNumber}: ${newUrl}`);
+        
+        await page.goto(newUrl, {
+          waitUntil: 'networkidle2',
+          timeout: 30000
+        });
+        
+        // Wait for the page to load
+        await page.waitForTimeout(3000);
+      }
+
       // Wait for results to load
       await page.waitForTimeout(3000);
 
       const scrapedEmails = [];
-      let currentPage = 1;
+      let currentPage = pageNumber;
       let totalProfilesProcessed = 0;
       
       while (totalProfilesProcessed < maxResults) {
@@ -333,48 +352,84 @@ class ScrapingService {
         
         try {
           // Wait for talent cards to load with retry logic
-          let profileLinks = [];
+          let profileData = [];
           let retryCount = 0;
           const maxRetries = 3;
           
-          while (profileLinks.length === 0 && retryCount < maxRetries) {
+          while (profileData.length === 0 && retryCount < maxRetries) {
             try {
               await page.waitForSelector('.style_talent-listing-card__link__7-HwD', { timeout: 10000 });
               await page.waitForTimeout(2000); // Wait for dynamic content to load
               
-              // Get all talent profile links on current page
-              profileLinks = await page.evaluate(() => {
-                const links = Array.from(document.querySelectorAll('.style_talent-listing-card__link__7-HwD'));
-                return links.map(link => link.href);
+              // Extract profile information including name, location, skills, and profile URL
+              profileData = await page.evaluate(() => {
+                const profiles = [];
+                const profileCards = document.querySelectorAll('.style_talent-listing-card__wrapper__Z0E85');
+                
+                profileCards.forEach(card => {
+                  try {
+                    // Get profile link
+                    const profileLink = card.querySelector('.style_talent-listing-card__link__7-HwD');
+                    const profileUrl = profileLink ? profileLink.href : null;
+                    
+                    if (!profileUrl) return;
+                    
+                    // Get name
+                    const nameElement = card.querySelector('.style_talent-listing-card__name__t9VgU a');
+                    const name = nameElement ? nameElement.textContent.trim() : '';
+                    
+                    // Get location
+                    const locationElement = card.querySelector('.style_talent-listing-card__timezone__eBxp0 p');
+                    const location = locationElement ? locationElement.textContent.trim() : '';
+                    
+                    // Get skills
+                    const skillElements = card.querySelectorAll('.style_talent-listing-card__skills__BkMdO .chip-ds');
+                    const skills = Array.from(skillElements).map(skill => {
+                      const skillText = skill.querySelector('.chip-ds__label');
+                      return skillText ? skillText.textContent.trim() : '';
+                    }).filter(skill => skill);
+                    
+                    profiles.push({
+                      profileUrl,
+                      name,
+                      location,
+                      skills: skills.join(', ')
+                    });
+                  } catch (error) {
+                    console.log('Error extracting profile data:', error);
+                  }
+                });
+                
+                return profiles;
               });
               
-              if (profileLinks.length === 0) {
-                console.log(`No profile links found on attempt ${retryCount + 1}, retrying...`);
+              if (profileData.length === 0) {
+                console.log(`No profile data found on attempt ${retryCount + 1}, retrying...`);
                 retryCount++;
                 await page.waitForTimeout(2000);
               }
             } catch (error) {
-              console.log(`Error finding profile links on attempt ${retryCount + 1}:`, error.message);
+              console.log(`Error finding profile data on attempt ${retryCount + 1}:`, error.message);
               retryCount++;
               await page.waitForTimeout(2000);
             }
           }
           
-          if (profileLinks.length === 0) {
-            console.log('No profile links found after all retries, moving to next page or stopping');
+          if (profileData.length === 0) {
+            console.log('No profile data found after all retries, moving to next page or stopping');
             break;
           }
           
-          console.log(`Found ${profileLinks.length} profiles on page ${currentPage}`);
+          console.log(`Found ${profileData.length} profiles on page ${currentPage}`);
           
           // Process each profile on the current page
-          for (let i = 0; i < profileLinks.length && totalProfilesProcessed < maxResults; i++) {
-            const profileUrl = profileLinks[i];
-            console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profileUrl}`);
+          for (let i = 0; i < profileData.length && totalProfilesProcessed < maxResults; i++) {
+            const profile = profileData[i];
+            console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profile.name} - ${profile.profileUrl}`);
             
             try {
               // Navigate to individual profile page with proper error handling
-              await page.goto(profileUrl, { 
+              await page.goto(profile.profileUrl, { 
                 waitUntil: 'networkidle2',
                 timeout: 30000 
               });
@@ -511,17 +566,70 @@ class ScrapingService {
                         
                         if (email) {
                           console.log(`Found email: ${email}`);
-                          scrapedEmails.push({
-                            email: email,
-                            name: '',
-                            company: '',
-                            profile: profileUrl,
-                            source: 'github_commit',
-                            location: searchQuery,
-                            github_url: githubLink,
-                            repo_url: firstRepoUrl,
-                            commit_url: firstCommitLink
-                          });
+                          
+                          // Validate email - filter out invalid emails
+                          const isValidEmail = (email) => {
+                            // Filter out GitHub noreply emails
+                            if (email.includes('noreply.github.com') || 
+                                email.includes('users.noreply.github.com') ||
+                                email.includes('@users.noreply.github.com')) {
+                              return false;
+                            }
+                            
+                            // Filter out emails that are just numbers or look like IDs
+                            if (/^\d+@/.test(email) || /^\d+[+]\w+@/.test(email)) {
+                              return false;
+                            }
+                            
+                            // Basic email format validation
+                            const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+                            if (!emailRegex.test(email)) {
+                              return false;
+                            }
+                            
+                            // Filter out common invalid patterns
+                            const invalidPatterns = [
+                              'example.com',
+                              'test.com',
+                              'localhost',
+                              'invalid',
+                              'no-reply',
+                              'noreply'
+                            ];
+                            
+                            const emailLower = email.toLowerCase();
+                            return !invalidPatterns.some(pattern => emailLower.includes(pattern));
+                          };
+                          
+                          if (isValidEmail(email)) {
+                            // Save email to database with all profile metadata
+                            try {
+                              await EmailModel.createScrapedEmail({
+                                email: email,
+                                name: profile.name,
+                                location: profile.location,
+                                skills: profile.skills,
+                                search_location: searchQuery,
+                                page: currentPage,
+                                profile_url: profile.profileUrl
+                              });
+                              console.log(`Email saved to database: ${email}`);
+                            } catch (dbError) {
+                              console.error('Error saving email to database:', dbError.message);
+                            }
+                            
+                            scrapedEmails.push({
+                              email: email,
+                              name: profile.name,
+                              location: profile.location,
+                              skills: profile.skills,
+                              search_location: searchQuery,
+                              page: currentPage,
+                              profile_url: profile.profileUrl
+                            });
+                          } else {
+                            console.log(`Skipping invalid email: ${email}`);
+                          }
                         } else {
                           console.log('No email found in commit patch');
                         }
@@ -546,7 +654,7 @@ class ScrapingService {
               totalProfilesProcessed++;
               
             } catch (profileError) {
-              console.error(`Error processing profile ${profileUrl}:`, profileError.message);
+              console.error(`Error processing profile ${profile.profileUrl}:`, profileError.message);
               continue;
             }
           }
@@ -671,7 +779,7 @@ class ScrapingService {
     }
   }
 
-  async startScrapingJob(jobId, searchQuery = '', maxResults = 100) {
+  async startScrapingJob(jobId, searchQuery = '', maxResults = 100, pageNumber = 1) {
     try {
       // Update job status to 'running'
       await EmailModel.updateScrapingJob(jobId, {
@@ -679,10 +787,10 @@ class ScrapingService {
         startedAt: new Date()
       });
 
-      console.log(`Starting enhanced scraping job with query: "${searchQuery}"`);
+      console.log(`Starting enhanced scraping job with query: "${searchQuery}", page: ${pageNumber}`);
 
       // Use the enhanced scrapeBraintrustTalent method that implements the complete workflow
-      const profiles = await this.scrapeBraintrustTalentEnhanced(searchQuery, maxResults);
+      const profiles = await this.scrapeBraintrustTalentEnhanced(searchQuery, maxResults, pageNumber);
       
       console.log(`Enhanced scraping completed. Found ${profiles.length} profiles with emails.`);
 

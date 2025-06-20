@@ -16,7 +16,7 @@ export class EmailModel {
 
   static async getAllTemplates() {
     try {
-      return await db.select().from(emailTemplates).orderBy(desc(emailTemplates.createdAt));
+      return await db.select().from(emailTemplates).orderBy(desc(emailTemplates.created_at));
     } catch (error) {
       console.error('Error fetching templates:', error);
       throw error;
@@ -37,7 +37,7 @@ export class EmailModel {
     try {
       const [template] = await db
         .update(emailTemplates)
-        .set({ ...templateData, updatedAt: new Date() })
+        .set({ ...templateData, updated_at: new Date() })
         .where(eq(emailTemplates.id, id))
         .returning();
       return template;
@@ -71,8 +71,8 @@ export class EmailModel {
   static async updateEmailStatus(id, status, sentAt = null, errorMessage = null) {
     try {
       const updateData = { status };
-      if (sentAt) updateData.sentAt = sentAt;
-      if (errorMessage) updateData.errorMessage = errorMessage;
+      if (sentAt) updateData.sent_at = sentAt;
+      if (errorMessage) updateData.error_message = errorMessage;
 
       const [email] = await db
         .update(emails)
@@ -97,8 +97,8 @@ export class EmailModel {
       if (startDate && endDate) {
         query = query.where(
           and(
-            gte(emails.createdAt, startDate),
-            lte(emails.createdAt, endDate)
+            gte(emails.created_at, startDate),
+            lte(emails.created_at, endDate)
           )
         );
       }
@@ -155,7 +155,7 @@ export class EmailModel {
 
   static async getAllEmailJobs() {
     try {
-      return await db.select().from(emailJobs).orderBy(desc(emailJobs.createdAt));
+      return await db.select().from(emailJobs).orderBy(desc(emailJobs.created_at));
     } catch (error) {
       console.error('Error fetching email jobs:', error);
       throw error;
@@ -200,7 +200,7 @@ export class EmailModel {
 
   static async getAllScrapingJobs() {
     try {
-      return await db.select().from(scrapingJobs).orderBy(desc(scrapingJobs.createdAt));
+      return await db.select().from(scrapingJobs).orderBy(desc(scrapingJobs.created_at));
     } catch (error) {
       console.error('Error fetching scraping jobs:', error);
       throw error;
@@ -220,7 +220,7 @@ export class EmailModel {
 
   static async getScrapedEmails(limit = 50) {
     try {
-      return await db.select().from(scrapedEmails).orderBy(desc(scrapedEmails.createdAt)).limit(limit);
+      return await db.select().from(scrapedEmails).orderBy(desc(scrapedEmails.created_at)).limit(limit);
     } catch (error) {
       console.error('Error fetching scraped emails:', error);
       throw error;
@@ -229,9 +229,19 @@ export class EmailModel {
 
   static async getScrapedEmailsByLocation(location, limit = 50) {
     try {
-      return await db.select().from(scrapedEmails).where(eq(scrapedEmails.location, location)).orderBy(desc(scrapedEmails.createdAt)).limit(limit);
+      return await db.select().from(scrapedEmails).where(eq(scrapedEmails.location, location)).orderBy(desc(scrapedEmails.created_at)).limit(limit);
     } catch (error) {
       console.error('Error fetching scraped emails by location:', error);
+      throw error;
+    }
+  }
+
+  static async deleteScrapedEmail(id) {
+    try {
+      const [deletedEmail] = await db.delete(scrapedEmails).where(eq(scrapedEmails.id, id)).returning();
+      return deletedEmail !== undefined;
+    } catch (error) {
+      console.error('Error deleting scraped email:', error);
       throw error;
     }
   }

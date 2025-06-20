@@ -73,13 +73,14 @@ const scrapingWorker = new Worker(scrapingQueue.name, async (job) => {
   console.log(`Processing scraping job ${job.id}`);
   
   try {
-    const { searchQuery, maxEmails } = job.data;
+    const { searchQuery, maxEmails, page } = job.data;
     
-    // Start scraping job
+    // Start scraping job with page parameter
     const results = await scrapingService.startScrapingJob(
       job.id,
       searchQuery,
-      maxEmails
+      maxEmails,
+      page || 1
     );
 
     console.log(`Scraping job ${job.id} completed: ${results.length} profiles found`);

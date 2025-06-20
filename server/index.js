@@ -180,7 +180,7 @@ app.post('/api/scrape', async (req, res) => {
 app.post('/api/scraping/start', async (req, res) => {
   try {
     
-    const { searchQuery, locations, maxEmails } = req.body;
+    const { searchQuery, locations, maxEmails, page } = req.body;
     
     let finalSearchQuery = '';
     
@@ -200,12 +200,13 @@ app.post('/api/scraping/start', async (req, res) => {
       });
     }
 
-    console.log('Final search query:', finalSearchQuery);
+    console.log('Final search query:', finalSearchQuery, 'Page:', page || 1);
 
-    // Add job to queue
+    // Add job to queue with page parameter
     const job = await scrapingQueue.add('scrape-braintrust', {
       searchQuery: finalSearchQuery,
-      maxEmails: maxEmails || 100
+      maxEmails: maxEmails || 100,
+      page: page || 1
     }, {
       attempts: 2,
       backoff: {
@@ -253,6 +254,37 @@ app.get('/api/scraped-emails', async (req, res) => {
     res.status(500).json({ 
       success: false,
       error: 'Failed to fetch scraped emails' 
+    });
+  }
+});
+
+app.delete('/api/scraped-emails/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log('Attempting to delete scraped email with ID:', id);
+    
+    // Delete scraped email from database
+    const deleted = await EmailModel.deleteScrapedEmail(parseInt(id));
+    console.log('Delete result:', deleted);
+    
+    if (!deleted) {
+      console.log('Email not found for deletion');
+      return res.status(404).json({ 
+        success: false,
+        error: 'Email not found' 
+      });
+    }
+    
+    console.log('Email deleted successfully');
+    res.json({ 
+      success: true,
+      message: 'Email deleted successfully' 
+    });
+  } catch (error) {
+    console.error('Error deleting scraped email:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to delete scraped email' 
     });
   }
 });

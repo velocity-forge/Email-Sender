@@ -1,21 +1,81 @@
 import React, { useState, useEffect } from 'react';
+import { format } from 'date-fns';
 
 interface ScrapedEmail {
   id: number;
   email: string;
-  source: string;
+  name: string;
   location: string;
-  github_url: string;
+  skills: string;
+  search_location: string;
+  page: number;
+  profile_url: string;
+  scraped_at: string;
   created_at: string;
 }
 
 const ScrapingManager: React.FC = () => {
-  const [locations, setLocations] = useState<string>('');
+  const [location, setLocation] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
   const [maxEmails, setMaxEmails] = useState<number>(100);
   const [loading, setLoading] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<any>(null);
   const [scrapedEmails, setScrapedEmails] = useState<ScrapedEmail[]>([]);
+
+  // Predefined location options
+  const locationOptions = [
+    { value: '', label: 'Select a location...' },
+    { value: 'united kingdom', label: 'United Kingdom' },
+    { value: 'london', label: 'London, GB' },
+    { value: 'manchester', label: 'Manchester, GB' },
+    { value: 'birmingham', label: 'Birmingham, GB' },
+    { value: 'leeds', label: 'Leeds, GB' },
+    { value: 'liverpool', label: 'Liverpool, GB' },
+    { value: 'sheffield', label: 'Sheffield, GB' },
+    { value: 'edinburgh', label: 'Edinburgh, GB' },
+    { value: 'glasgow', label: 'Glasgow, GB' },
+    { value: 'bristol', label: 'Bristol, GB' },
+    { value: 'cardiff', label: 'Cardiff, GB' },
+    { value: 'united states', label: 'United States' },
+    { value: 'california', label: 'California, USA' },
+    { value: 'new york', label: 'New York, USA' },
+    { value: 'texas', label: 'Texas, USA' },
+    { value: 'florida', label: 'Florida, USA' },
+    { value: 'illinois', label: 'Illinois, USA' },
+    { value: 'pennsylvania', label: 'Pennsylvania, USA' },
+    { value: 'ohio', label: 'Ohio, USA' },
+    { value: 'georgia', label: 'Georgia, USA' },
+    { value: 'north carolina', label: 'North Carolina, USA' },
+    { value: 'michigan', label: 'Michigan, USA' },
+    { value: 'canada', label: 'Canada' },
+    { value: 'toronto', label: 'Toronto, CA' },
+    { value: 'vancouver', label: 'Vancouver, CA' },
+    { value: 'montreal', label: 'Montreal, CA' },
+    { value: 'calgary', label: 'Calgary, CA' },
+    { value: 'edmonton', label: 'Edmonton, CA' },
+    { value: 'india', label: 'India' },
+    { value: 'mumbai', label: 'Mumbai, IN' },
+    { value: 'delhi', label: 'Delhi, IN' },
+    { value: 'bangalore', label: 'Bangalore, IN' },
+    { value: 'hyderabad', label: 'Hyderabad, IN' },
+    { value: 'chennai', label: 'Chennai, IN' },
+    { value: 'kolkata', label: 'Kolkata, IN' },
+    { value: 'pune', label: 'Pune, IN' },
+    { value: 'japan', label: 'Japan' },
+    { value: 'tokyo', label: 'Tokyo, JP' },
+    { value: 'osaka', label: 'Osaka, JP' },
+    { value: 'kyoto', label: 'Kyoto, JP' },
+    { value: 'yokohama', label: 'Yokohama, JP' },
+    { value: 'nagoya', label: 'Nagoya, JP' },
+    { value: 'china', label: 'China' },
+    { value: 'beijing', label: 'Beijing, CN' },
+    { value: 'shanghai', label: 'Shanghai, CN' },
+    { value: 'guangzhou', label: 'Guangzhou, CN' },
+    { value: 'shenzhen', label: 'Shenzhen, CN' },
+    { value: 'chengdu', label: 'Chengdu, CN' },
+    { value: 'remote', label: 'Remote' },
+  ];
 
   useEffect(() => {
     fetchScrapedEmails();
@@ -38,10 +98,8 @@ const ScrapingManager: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    const locationList = locations.split('\n').map(loc => loc.trim()).filter(loc => loc);
-    
-    if (locationList.length === 0) {
-      alert('Please enter at least one location');
+    if (!location) {
+      alert('Please select a location');
       return;
     }
 
@@ -54,7 +112,8 @@ const ScrapingManager: React.FC = () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          searchQuery: locationList[0],
+          searchQuery: location,
+          page: page,
           maxEmails,
         }),
       });
@@ -106,6 +165,34 @@ const ScrapingManager: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  const deleteEmail = async (id: number) => {
+    if (!confirm('Are you sure you want to delete this email?')) {
+      return;
+    }
+
+    console.log('Attempting to delete email with ID:', id);
+
+    try {
+      const response = await fetch(`http://localhost:3000/api/scraped-emails/${id}`, {
+        method: 'DELETE',
+      });
+
+      const data = await response.json();
+      console.log('Delete response:', data);
+      
+      if (data.success) {
+        // Remove the email from the local state
+        setScrapedEmails(prev => prev.filter(email => email.id !== id));
+        alert('Email deleted successfully!');
+      } else {
+        alert('Error: ' + data.error);
+      }
+    } catch (error) {
+      console.error('Error deleting email:', error);
+      alert('Error deleting email. Please try again.');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="card">
@@ -117,18 +204,39 @@ const ScrapingManager: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-6">
           <div>
             <label className="block text-sm font-medium text-secondary-700 mb-2">
-              Locations (one per line)
+              Location
             </label>
-            <textarea
-              value={locations}
-              onChange={(e) => setLocations(e.target.value)}
-              placeholder="Enter locations to scrape&#10;San Francisco, CA&#10;New York, NY&#10;Remote"
-              rows={4}
+            <select
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
               className="input-field"
               required
+            >
+              {locationOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-sm text-secondary-500">
+              Select the location to scrape for talent
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-secondary-700 mb-2">
+              Page Number
+            </label>
+            <input
+              type="number"
+              value={page}
+              onChange={(e) => setPage(parseInt(e.target.value) || 1)}
+              min="1"
+              max="100"
+              className="input-field"
             />
             <p className="mt-1 text-sm text-secondary-500">
-              {locations.split('\n').filter(loc => loc.trim()).length} location(s) entered
+              Page number to start scraping from (will be appended to URL as &page={page})
             </p>
           </div>
 
@@ -145,7 +253,7 @@ const ScrapingManager: React.FC = () => {
               className="input-field"
             />
             <p className="mt-1 text-sm text-secondary-500">
-              Maximum number of emails to scrape per day
+              Maximum number of emails to scrape
             </p>
           </div>
 
@@ -244,7 +352,6 @@ const ScrapingManager: React.FC = () => {
         </div>
       )}
 
-      {/* Scraped Emails */}
       <div className="card">
         <div className="card-header">
           <div className="flex justify-between items-center">
@@ -270,13 +377,25 @@ const ScrapingManager: React.FC = () => {
                   Email
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
-                  Source
+                  Name
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
                   Location
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
+                  Search Location
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
+                  Skills
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
+                  Page
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
                   Date
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">
+                  Actions
                 </th>
               </tr>
             </thead>
@@ -287,13 +406,47 @@ const ScrapingManager: React.FC = () => {
                     {email.email}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
-                    {email.source}
+                    {email.name || 'N/A'}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
                     {email.location || 'N/A'}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
-                    {new Date(email.created_at).toLocaleDateString()}
+                    {locationOptions.find(option => option.value === email.search_location)?.label || 'N/A'}
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
+                    {email.skills || 'N/A'}
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
+                    {email.page || 'N/A'}
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
+                    {format(new Date(email.created_at), 'MMM d, h:mm a')}
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">
+                    <div className="flex space-x-2">
+                      {email.profile_url && (
+                        <button
+                          onClick={() => window.open(email.profile_url, '_blank')}
+                          className="text-blue-600 hover:text-blue-900"
+                          title="View Profile"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                          </svg>
+                        </button>
+                      )}
+                      <button
+                        onClick={() => deleteEmail(email.id)}
+                        className="text-red-600 hover:text-red-900"
+                        title="Delete Email"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

@@ -32,14 +32,13 @@ export const scrapedEmails = pgTable('scraped_emails', {
   id: serial('id').primaryKey(),
   email: text('email').notNull(),
   name: text('name'),
-  company: text('company'),
-  profile: text('profile'),
-  source: text('source').notNull(),
   location: text('location'),
-  githubUrl: text('github_url'),
-  scrapedAt: timestamp('scraped_at').defaultNow().notNull(),
-  metadata: jsonb('metadata').$type<Record<string, any>>().default({}),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
+  skills: text('skills'),
+  search_location: text('search_location'),
+  page: integer('page'),
+  profile_url: text('profile_url'),
+  scraped_at: timestamp('scraped_at').defaultNow().notNull(),
+  created_at: timestamp('created_at').defaultNow().notNull(),
 });
 
 // Scraping jobs table

@@ -1,8 +1,8 @@
 {
+  "id": "57a1e83f-93e6-4875-a320-6a2e32903dfa",
+  "prevId": "16408494-f6d4-418f-a29d-d5336d4a345b",
   "version": "5",
   "dialect": "pg",
-  "id": "0001_add_scraped_emails",
-  "prevId": "0000_adorable_sunset_bain",
   "tables": {
     "email_jobs": {
       "name": "email_jobs",
@@ -57,14 +57,14 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
-          "default": "0"
+          "default": 0
         },
         "failed_emails": {
           "name": "failed_emails",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
-          "default": "0"
+          "default": 0
         },
         "error_message": {
           "name": "error_message",
@@ -98,16 +98,24 @@
           "name": "email_jobs_template_id_email_templates_id_fk",
           "tableFrom": "email_jobs",
           "tableTo": "email_templates",
-          "columnsFrom": ["template_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "template_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "email_jobs_job_id_unique": {
           "name": "email_jobs_job_id_unique",
-          "columns": ["job_id"]
+          "nullsNotDistinct": false,
+          "columns": [
+            "job_id"
+          ]
         }
       }
     },
@@ -163,6 +171,7 @@
       },
       "indexes": {},
       "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {}
     },
     "emails": {
@@ -245,12 +254,17 @@
           "name": "emails_template_id_email_templates_id_fk",
           "tableFrom": "emails",
           "tableTo": "email_templates",
-          "columnsFrom": ["template_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "template_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {}
     },
     "scraped_emails": {
@@ -269,11 +283,11 @@
           "primaryKey": false,
           "notNull": true
         },
-        "source": {
-          "name": "source",
+        "name": {
+          "name": "name",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "location": {
           "name": "location",
@@ -281,18 +295,42 @@
           "primaryKey": false,
           "notNull": false
         },
-        "github_url": {
-          "name": "github_url",
+        "skills": {
+          "name": "skills",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "metadata": {
-          "name": "metadata",
-          "type": "jsonb",
+        "search_location": {
+          "name": "search_location",
+          "type": "text",
           "primaryKey": false,
-          "notNull": false,
-          "default": "'{}'::jsonb"
+          "notNull": false
+        },
+        "page": {
+          "name": "page",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "repo_url": {
+          "name": "repo_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "profile_url": {
+          "name": "profile_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scraped_at": {
+          "name": "scraped_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "created_at": {
           "name": "created_at",
@@ -304,6 +342,7 @@
       },
       "indexes": {},
       "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {}
     },
     "scraping_jobs": {
@@ -346,7 +385,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
-          "default": "100"
+          "default": 100
         },
         "results": {
           "name": "results",
@@ -383,14 +422,23 @@
       },
       "indexes": {},
       "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "scraping_jobs_job_id_unique": {
           "name": "scraping_jobs_job_id_unique",
-          "columns": ["job_id"]
+          "nullsNotDistinct": false,
+          "columns": [
+            "job_id"
+          ]
         }
       }
     }
   },
   "enums": {},
-  "schemas": {}
-} 
+  "schemas": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}
