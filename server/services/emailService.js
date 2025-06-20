@@ -7,19 +7,17 @@ class EmailService {
   }
 
   createTransporter(emailConfig) {
-    const key = `${emailConfig.host}:${emailConfig.port}:${emailConfig.user}`;
+    const key = `${emailConfig.user}`;
     
     if (this.transporters.has(key)) {
       return this.transporters.get(key);
     }
 
     const transporter = nodemailer.createTransporter({
-      host: emailConfig.host,
-      port: emailConfig.port,
-      secure: emailConfig.secure || false,
+      service: 'gmail',
       auth: {
         user: emailConfig.user,
-        pass: emailConfig.password,
+        pass: emailConfig.pass,
       },
     });
 
@@ -93,67 +91,65 @@ class EmailService {
     return results;
   }
 
-  async sendTemplateEmail(templateId, recipients, variables, emailConfigs) {
+  async sendTemplateEmails({ template, recipients, variables, emailConfigs }) {
     try {
-      // Get template
-      const template = await EmailModel.getTemplateById(templateId);
-      if (!template) {
-        throw new Error('Template not found');
-      }
-
-      // Create email job record
-      const jobData = {
-        templateId: template.id,
-        recipients: recipients,
-        variables: variables,
-        totalEmails: recipients.length,
-        sentEmails: 0,
-        failedEmails: 0,
-        status: 'pending'
-      };
-
-      const emailJob = await EmailModel.createEmailJob(jobData);
-
-      // Process emails
-      const emailsData = recipients.map((recipient, index) => {
-        const emailConfig = emailConfigs[index % emailConfigs.length];
+      const results = [];
+      
+      for (let i = 0; i < recipients.length; i++) {
+        const recipient = recipients[i];
+        const emailConfig = emailConfigs[i % emailConfigs.length];
+        
+        // Get variables for this specific recipient
+        const recipientVariables = variables[recipient] || variables || {};
         
         // Replace variables in subject and body
         let subject = template.subject;
-        let body = template.body;
+        let body = template.content;
         
-        Object.keys(variables).forEach(key => {
+        // Replace template variables with real data
+        const templateVariables = {
+          ...recipientVariables,
+          // Default variables from email config
+          my_name: emailConfig.name || 'Unknown',
+          my_location: emailConfig.location || 'Unknown',
+          // If recipient is a scraped email, use their name as developer_name
+          developer_name: recipientVariables.developer_name || 'there'
+        };
+        
+        Object.keys(templateVariables).forEach(key => {
           const regex = new RegExp(`{{${key}}}`, 'g');
-          subject = subject.replace(regex, variables[key]);
-          body = body.replace(regex, variables[key]);
+          subject = subject.replace(regex, templateVariables[key]);
+          body = body.replace(regex, templateVariables[key]);
         });
 
-        return {
-          fromEmail: emailConfig.user,
+        // Create email data
+        const emailData = {
+          fromEmail: emailConfig.email,
           toEmail: recipient,
           subject,
           body,
-          emailConfig,
-          emailJobId: emailJob.id
+          emailConfig
         };
-      });
 
-      // Send emails
-      const results = await this.sendBulkEmails(emailsData);
-      
-      // Update job status
+        // Send email
+        const result = await this.sendEmail(emailData);
+        results.push({
+          recipient,
+          success: result.success,
+          messageId: result.messageId,
+          error: result.error
+        });
+
+        // Add a small delay between emails to avoid rate limiting
+        if (i < recipients.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+
       const sentCount = results.filter(r => r.success).length;
       const failedCount = results.filter(r => !r.success).length;
-      
-      await EmailModel.updateEmailJob(emailJob.jobId, {
-        status: 'completed',
-        sentEmails: sentCount,
-        failedEmails: failedCount,
-        completedAt: new Date()
-      });
 
       return {
-        jobId: emailJob.jobId,
         total: recipients.length,
         sent: sentCount,
         failed: failedCount,

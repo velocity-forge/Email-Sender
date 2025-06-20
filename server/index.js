@@ -7,7 +7,7 @@ import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter.js';
 import { ExpressAdapter } from '@bull-board/express';
 import basicAuth from 'express-basic-auth';
-import { emailQueue, scrapingQueue } from './config/queues.js';
+import { scrapingQueue } from './config/queues.js';
 import { initializeDatabase } from './config/database.js';
 import emailService from './services/emailService.js';
 import scrapingService from './services/scrapingService.js';
@@ -38,7 +38,6 @@ serverAdapter.setBasePath('/admin/queues');
 
 createBullBoard({
   queues: [
-    new BullMQAdapter(emailQueue),
     new BullMQAdapter(scrapingQueue)
   ],
   serverAdapter: serverAdapter,
@@ -64,43 +63,50 @@ app.get('/health', (req, res) => {
 app.get('/api/templates', async (req, res) => {
   try {
     const templates = await EmailModel.getAllTemplates();
-    res.json(templates);
+    res.json({ success: true, templates });
   } catch (error) {
     console.error('Error fetching templates:', error);
-    res.status(500).json({ error: 'Failed to fetch templates' });
+    res.status(500).json({ success: false, error: 'Failed to fetch templates' });
   }
 });
 
 app.post('/api/templates', async (req, res) => {
   try {
-    const { name, subject, body, variables } = req.body;
+    const { name, subject, content } = req.body;
+    
+    // Validate required fields
+    if (!name || !subject || !content) {
+      return res.status(400).json({ 
+        success: false,
+        error: 'Missing required fields: name, subject, content' 
+      });
+    }
+    
     const template = await EmailModel.createTemplate({
       name,
       subject,
-      body,
-      variables: variables || {}
+      content
     });
-    res.status(201).json(template);
+    res.status(201).json({ success: true, template });
   } catch (error) {
     console.error('Error creating template:', error);
-    res.status(500).json({ error: 'Failed to create template' });
+    res.status(500).json({ success: false, error: 'Failed to create template' });
   }
 });
 
 app.put('/api/templates/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, subject, body, variables } = req.body;
+    const { name, subject, content } = req.body;
     const template = await EmailModel.updateTemplate(parseInt(id), {
       name,
       subject,
-      body,
-      variables: variables || {}
+      content
     });
-    res.json(template);
+    res.json({ success: true, template });
   } catch (error) {
     console.error('Error updating template:', error);
-    res.status(500).json({ error: 'Failed to update template' });
+    res.status(500).json({ success: false, error: 'Failed to update template' });
   }
 });
 
@@ -121,31 +127,61 @@ app.post('/api/send-emails', async (req, res) => {
     const { templateId, recipients, variables, emailConfigs } = req.body;
     
     if (!templateId || !recipients || !emailConfigs) {
-      return res.status(400).json({ error: 'Missing required fields' });
+      return res.status(400).json({ 
+        success: false,
+        error: 'Missing required fields: templateId, recipients, emailConfigs' 
+      });
     }
 
-    // Add job to queue
-    const job = await emailQueue.add('send-template-emails', {
-      templateId,
+    // Get template
+    const template = await EmailModel.getTemplateById(templateId);
+    if (!template) {
+      return res.status(404).json({ 
+        success: false,
+        error: 'Template not found' 
+      });
+    }
+
+    // Get scraped emails to extract names for developer_name variable
+    const scrapedEmails = await EmailModel.getScrapedEmails(1000); // Get all for now
+    const emailToNameMap = {};
+    scrapedEmails.forEach(email => {
+      if (email.name) {
+        emailToNameMap[email.email] = email.name;
+      }
+    });
+
+    // Prepare variables for each recipient
+    const preparedVariables = {};
+    recipients.forEach(recipient => {
+      const developerName = emailToNameMap[recipient] || 'there';
+      preparedVariables[recipient] = {
+        ...variables,
+        developer_name: developerName
+      };
+    });
+
+    // Send emails directly
+    const results = await emailService.sendTemplateEmails({
+      template,
       recipients,
-      variables: variables || {},
+      variables: preparedVariables,
       emailConfigs
-    }, {
-      attempts: 3,
-      backoff: {
-        type: 'exponential',
-        delay: 2000,
-      },
     });
 
     res.json({ 
-      message: 'Email job queued successfully', 
-      jobId: job.id,
-      totalRecipients: recipients.length 
+      success: true,
+      message: 'Emails sent successfully', 
+      jobId: `direct-${Date.now()}`,
+      totalRecipients: recipients.length,
+      results
     });
   } catch (error) {
-    console.error('Error queuing email job:', error);
-    res.status(500).json({ error: 'Failed to queue email job' });
+    console.error('Error sending emails:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to send emails' 
+    });
   }
 });
 
@@ -298,10 +334,7 @@ app.get('/api/jobs/:jobId', async (req, res) => {
     let job;
     let jobData;
 
-    if (queue === 'email') {
-      job = await emailQueue.getJob(jobId);
-      jobData = await EmailModel.getEmailJobByJobId(jobId);
-    } else if (queue === 'web_scraping') {
+    if (queue === 'web_scraping') {
       job = await scrapingQueue.getJob(jobId);
       jobData = await EmailModel.getScrapingJobByJobId(jobId);
     } else {
