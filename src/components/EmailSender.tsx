@@ -36,7 +36,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
 
   const fetchTemplates = async () => {
     try {
-      const response = await fetch('http://localhost:3001/api/templates');
+      const response = await fetch('http://localhost:3000/api/templates');
       const data = await response.json();
       if (data.success) {
         setTemplates(data.templates);
@@ -78,7 +78,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
     setLoading(true);
     
     try {
-      const response = await fetch('http://localhost:3001/api/emails/send', {
+      const response = await fetch('http://localhost:3000/api/emails/send', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -112,7 +112,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
     if (!jobId) return;
     
     try {
-      const response = await fetch(`http://localhost:3001/api/jobs/${jobId}?queue=email_sending`);
+      const response = await fetch(`http://localhost:3000/api/jobs/${jobId}?queue=email_sending`);
       const data = await response.json();
       
       if (data.success) {

@@ -24,7 +24,7 @@ const TemplateManager: React.FC = () => {
 
   const fetchTemplates = async () => {
     try {
-      const response = await fetch('http://localhost:3001/api/templates');
+      const response = await fetch('http://localhost:3000/api/templates');
       const data = await response.json();
       if (data.success) {
         setTemplates(data.templates);
@@ -39,7 +39,7 @@ const TemplateManager: React.FC = () => {
     setLoading(true);
 
     try {
-      const response = await fetch('http://localhost:3001/api/templates', {
+      const response = await fetch('http://localhost:3000/api/templates', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

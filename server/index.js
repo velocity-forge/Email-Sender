@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import { createBullBoard } from '@bull-board/api';
-import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
+import { BullMQAdapter } from '@bull-board/api/bullMQAdapter.js';
 import { ExpressAdapter } from '@bull-board/express';
 import basicAuth from 'express-basic-auth';
 import { emailQueue, scrapingQueue } from './config/queues.js';
@@ -16,7 +16,7 @@ import { EmailModel } from './models/Email.js';
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT;
 
 // Security middleware
 app.use(helmet());
@@ -47,7 +47,7 @@ createBullBoard({
 // Basic auth for dashboard
 const dashboardAuth = basicAuth({
   users: { 
-    [process.env.DASHBOARD_USER || 'admin']: process.env.DASHBOARD_PASSWORD || 'admin123' 
+    [process.env.DASHBOARD_USER]: process.env.DASHBOARD_PASSWORD 
   },
   challenge: true,
   realm: 'BullMQ Dashboard'
@@ -176,52 +176,172 @@ app.post('/api/scrape', async (req, res) => {
   }
 });
 
+// Scraping API - Frontend compatible endpoints
+app.post('/api/scraping/start', async (req, res) => {
+  try {
+    
+    const { searchQuery, locations, maxEmails, page } = req.body;
+    
+    let finalSearchQuery = '';
+    
+    // Handle both old format (locations array) and new format (searchQuery)
+    if (searchQuery && searchQuery.trim() !== '') {
+      finalSearchQuery = searchQuery.trim();
+      console.log('Using searchQuery:', finalSearchQuery);
+    } else if (locations && Array.isArray(locations) && locations.length > 0) {
+      // Convert locations array to search query (use first location for now)
+      finalSearchQuery = locations[0].trim();
+      console.log(`Converting locations array to search query: "${finalSearchQuery}"`);
+    } else {
+      console.log('No valid searchQuery or locations found');
+      return res.status(400).json({ 
+        success: false,
+        error: 'Either searchQuery or locations array is required' 
+      });
+    }
+
+    console.log('Final search query:', finalSearchQuery, 'Page:', page || 1);
+
+    // Add job to queue with page parameter
+    const job = await scrapingQueue.add('scrape-braintrust', {
+      searchQuery: finalSearchQuery,
+      maxEmails: maxEmails || 100,
+      page: page || 1
+    }, {
+      attempts: 2,
+      backoff: {
+        type: 'exponential',
+        delay: 5000,
+      },
+    });
+
+    // Create a record in the database for the scraping job
+    await EmailModel.createScrapingJob({
+      jobId: job.id,
+      status: 'queued',
+      targetUrl: 'https://app.usebraintrust.com/talent', // Hardcoded for now
+      searchQuery: finalSearchQuery,
+      maxResults: maxEmails || 100,
+    });
+
+    res.json({ 
+      success: true,
+      message: 'Scraping job queued successfully', 
+      jobId: job.id 
+    });
+  } catch (error) {
+    console.error('Error queuing scraping job:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to queue scraping job' 
+    });
+  }
+});
+
+app.get('/api/scraped-emails', async (req, res) => {
+  try {
+    const { limit = 50 } = req.query;
+    
+    // Get scraped emails from database
+    const emails = await EmailModel.getScrapedEmails(parseInt(limit));
+    
+    res.json({ 
+      success: true,
+      emails: emails 
+    });
+  } catch (error) {
+    console.error('Error fetching scraped emails:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to fetch scraped emails' 
+    });
+  }
+});
+
+app.delete('/api/scraped-emails/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log('Attempting to delete scraped email with ID:', id);
+    
+    // Delete scraped email from database
+    const deleted = await EmailModel.deleteScrapedEmail(parseInt(id));
+    console.log('Delete result:', deleted);
+    
+    if (!deleted) {
+      console.log('Email not found for deletion');
+      return res.status(404).json({ 
+        success: false,
+        error: 'Email not found' 
+      });
+    }
+    
+    console.log('Email deleted successfully');
+    res.json({ 
+      success: true,
+      message: 'Email deleted successfully' 
+    });
+  } catch (error) {
+    console.error('Error deleting scraped email:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to delete scraped email' 
+    });
+  }
+});
+
 // Job Status API
-app.get('/api/jobs/email', async (req, res) => {
-  try {
-    const jobs = await EmailModel.getAllEmailJobs();
-    res.json(jobs);
-  } catch (error) {
-    console.error('Error fetching email jobs:', error);
-    res.status(500).json({ error: 'Failed to fetch email jobs' });
-  }
-});
-
-app.get('/api/jobs/scraping', async (req, res) => {
-  try {
-    const jobs = await EmailModel.getAllScrapingJobs();
-    res.json(jobs);
-  } catch (error) {
-    console.error('Error fetching scraping jobs:', error);
-    res.status(500).json({ error: 'Failed to fetch scraping jobs' });
-  }
-});
-
-app.get('/api/jobs/email/:jobId', async (req, res) => {
+app.get('/api/jobs/:jobId', async (req, res) => {
   try {
     const { jobId } = req.params;
-    const job = await EmailModel.getEmailJobByJobId(jobId);
-    if (!job) {
-      return res.status(404).json({ error: 'Job not found' });
-    }
-    res.json(job);
-  } catch (error) {
-    console.error('Error fetching email job:', error);
-    res.status(500).json({ error: 'Failed to fetch email job' });
-  }
-});
+    const { queue } = req.query;
 
-app.get('/api/jobs/scraping/:jobId', async (req, res) => {
-  try {
-    const { jobId } = req.params;
-    const job = await EmailModel.getScrapingJobByJobId(jobId);
-    if (!job) {
-      return res.status(404).json({ error: 'Job not found' });
+    let job;
+    let jobData;
+
+    if (queue === 'email') {
+      job = await emailQueue.getJob(jobId);
+      jobData = await EmailModel.getEmailJobByJobId(jobId);
+    } else if (queue === 'web_scraping') {
+      job = await scrapingQueue.getJob(jobId);
+      jobData = await EmailModel.getScrapingJobByJobId(jobId);
+    } else {
+      return res.status(400).json({ success: false, error: 'Invalid queue type' });
     }
-    res.json(job);
+
+    if (!job) {
+      // If job is not in BullMQ, check our DB, it might be a completed/failed job record
+      if (jobData) {
+        return res.json({
+          success: true,
+          job: {
+            id: jobId,
+            state: jobData.status,
+            progress: 100,
+            ...jobData
+          }
+        })
+      }
+      return res.status(404).json({ success: false, error: 'Job not found' });
+    }
+    
+    const state = await job.getState();
+    const progress = job.progress;
+    const failedReason = job.failedReason;
+    
+    res.json({ 
+      success: true,
+      job: {
+        id: job.id,
+        state,
+        progress,
+        failedReason,
+        data: job.data,
+        ...jobData,
+      }
+    });
   } catch (error) {
-    console.error('Error fetching scraping job:', error);
-    res.status(500).json({ error: 'Failed to fetch scraping job' });
+    console.error(`Error fetching job status:`, error);
+    res.status(500).json({ success: false, error: 'Failed to fetch job status' });
   }
 });
 

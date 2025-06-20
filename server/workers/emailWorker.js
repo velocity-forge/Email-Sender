@@ -22,7 +22,7 @@ export const emailJobResponseSchema = z.object({
   })),
 });
 
-const REQUEST_TIMEOUT = 300000; // 5 minutes
+const REQUEST_TIMEOUT = 300000; 
 
 export const worker = async (job) => {
   await job.updateProgress(1);

@@ -34,7 +34,7 @@ const JobMonitor: React.FC = () => {
 
   const fetchQueueStatus = async () => {
     try {
-      const response = await fetch('http://localhost:3001/api/queues/status');
+      const response = await fetch('http://localhost:3000/api/queues/status');
       const data = await response.json();
       if (data.success) {
         setQueueStatus(data.queues);

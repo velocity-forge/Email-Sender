@@ -27,6 +27,20 @@ export const emails = pgTable('emails', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+// Scraped emails table
+export const scrapedEmails = pgTable('scraped_emails', {
+  id: serial('id').primaryKey(),
+  email: text('email').notNull(),
+  name: text('name'),
+  location: text('location'),
+  skills: text('skills'),
+  search_location: text('search_location'),
+  page: integer('page'),
+  profile_url: text('profile_url'),
+  scraped_at: timestamp('scraped_at').defaultNow().notNull(),
+  created_at: timestamp('created_at').defaultNow().notNull(),
+});
+
 // Scraping jobs table
 export const scrapingJobs = pgTable('scraping_jobs', {
   id: serial('id').primaryKey(),
@@ -84,6 +98,8 @@ export type EmailTemplate = typeof emailTemplates.$inferSelect;
 export type NewEmailTemplate = typeof emailTemplates.$inferInsert;
 export type Email = typeof emails.$inferSelect;
 export type NewEmail = typeof emails.$inferInsert;
+export type ScrapedEmail = typeof scrapedEmails.$inferSelect;
+export type NewScrapedEmail = typeof scrapedEmails.$inferInsert;
 export type ScrapingJob = typeof scrapingJobs.$inferSelect;
 export type NewScrapingJob = typeof scrapingJobs.$inferInsert;
 export type EmailJob = typeof emailJobs.$inferSelect;
