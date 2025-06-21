@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import EmailSelectionTable from './EmailSelectionTable';
 
 interface Template {
   id: number;
@@ -12,7 +13,7 @@ interface EmailSenderProps {
 }
 
 const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
-  const [emails, setEmails] = useState<string>('');
+  const [selectedEmails, setSelectedEmails] = useState<string[]>([]);
   const [subject, setSubject] = useState<string>('');
   const [content, setContent] = useState<string>('');
   const [selectedTemplate, setSelectedTemplate] = useState<number | null>(null);
@@ -72,10 +73,8 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    const emailList = emails.split('\n').map(email => email.trim()).filter(email => email);
-    
-    if (emailList.length === 0) {
-      alert('Please enter at least one email address');
+    if (selectedEmails.length === 0) {
+      alert('Please select at least one email address');
       return;
     }
 
@@ -90,7 +89,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
     }
 
     setLoading(true);
-    setSendingProgress({ current: 0, total: emailList.length });
+    setSendingProgress({ current: 0, total: selectedEmails.length });
     
     try {
       const selectedConfig = emailConfigs.find(config => config.email === selectedEmailConfig);
@@ -102,7 +101,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
         },
         body: JSON.stringify({
           templateId: selectedTemplate || undefined,
-          recipients: emailList,
+          recipients: selectedEmails,
           variables: {},
           emailConfigs: selectedConfig ? [selectedConfig] : [],
         }),
@@ -115,7 +114,7 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
         onEmailSent();
         
         // Reset form
-        setEmails('');
+        setSelectedEmails([]);
         setSubject('');
         setContent('');
         setSelectedTemplate(null);
@@ -183,24 +182,6 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
             </select>
           </div>
 
-          {/* Email Addresses */}
-          <div>
-            <label className="block text-sm font-medium text-secondary-700 mb-2">
-              Email Addresses (one per line)
-            </label>
-            <textarea
-              value={emails}
-              onChange={(e) => setEmails(e.target.value)}
-              placeholder="Enter email addresses, one per line&#10;example@email.com&#10;another@email.com"
-              rows={6}
-              className="input-field"
-              required
-            />
-            <p className="mt-1 text-sm text-secondary-500">
-              {emails.split('\n').filter(email => email.trim()).length} email(s) entered
-            </p>
-          </div>
-
           {/* Subject */}
           <div>
             <label className="block text-sm font-medium text-secondary-700 mb-2">
@@ -231,20 +212,29 @@ const EmailSender: React.FC<EmailSenderProps> = ({ onEmailSent }) => {
             />
           </div>
 
-          {/* Submit Button */}
+          <div>
+            <label className="block text-sm font-medium text-secondary-700 mb-2">
+              Select Recipients
+            </label>
+            <EmailSelectionTable
+              selectedEmails={selectedEmails}
+              onSelectionChange={setSelectedEmails}
+            />
+          </div>
+
+
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || selectedEmails.length === 0}
               className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {loading ? 'Sending...' : 'Send Emails'}
+              {loading ? 'Sending...' : `Send Emails (${selectedEmails.length})`}
             </button>
           </div>
         </form>
       </div>
 
-      {/* Sending Progress */}
       {sendingProgress && (
         <div className="card">
           <div className="card-header">

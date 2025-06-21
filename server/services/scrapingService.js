@@ -53,9 +53,7 @@ class ScrapingService {
       // Wait for the page to load
       await page.waitForSelector('body', { timeout: 10000 });
 
-      // If there's a search query, determine if it's a location and apply appropriate filtering
       if (searchQuery) {
-        // Check if the search query looks like a location (contains common location keywords)
         const locationKeywords = ['united kingdom', 'canada', 'india', 'japan', 'china', 'london', 'toronto', 'mumbai', 'tokyo', 'beijing', 'california', 'texas', 'new york', 'united states', 'usa'];
         const isLocation = locationKeywords.some(keyword => 
           searchQuery.toLowerCase().includes(keyword.toLowerCase())
@@ -104,7 +102,6 @@ class ScrapingService {
       }
       }
 
-      // Wait for results to load after any filtering
       await page.waitForTimeout(3000);
 
       const scrapedEmails = [];
@@ -114,7 +111,6 @@ class ScrapingService {
       while (totalProfilesProcessed < maxResults) {
         console.log(`Processing page ${currentPage}, profiles processed: ${totalProfilesProcessed}`);
         
-        // Wait for talent cards to load
         await page.waitForSelector('.style_talent-listing-card__link__7-HwD', { timeout: 10000 });
         
         // Get all talent profile links on current page
@@ -131,10 +127,8 @@ class ScrapingService {
           console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profileUrl}`);
           
           try {
-            // Navigate to individual profile page
             await page.goto(profileUrl, { waitUntil: 'networkidle2' });
             
-            // Look for GitHub link
             const githubLink = await page.evaluate(() => {
               const githubButton = document.querySelector('a[href*="github.com"][target="_blank"]');
               return githubButton ? githubButton.href : null;
@@ -143,30 +137,25 @@ class ScrapingService {
             if (githubLink) {
               console.log(`Found GitHub link: ${githubLink}`);
               
-              // Open GitHub profile in new tab
               const githubPage = await browser.newPage();
               await githubPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
               await githubPage.goto(githubLink, { waitUntil: 'networkidle2' });
               
-              // Look for repository links
               const repoLinks = await githubPage.evaluate(() => {
                 const repos = Array.from(document.querySelectorAll('a[href*="/"][data-view-component="true"].Link'));
                 
-                // Filter for actual repository links (should contain username/repo pattern)
                 return repos
                   .filter(repo => {
                     const href = repo.getAttribute('href');
-                    // Check if it's a repository link (contains username/repo pattern)
                     return href && 
                            href.startsWith('/') && 
                            !href.includes('?') && 
                            !href.includes('#') &&
-                           href.split('/').length === 3 && // username/repo format
-                           !href.includes('github.com'); // Exclude full URLs
+                           href.split('/').length === 3 &&
+                           !href.includes('github.com'); 
                   })
                   .map(repo => {
                     const href = repo.getAttribute('href');
-                    // Convert relative URLs to absolute GitHub URLs
                     return href.startsWith('/') ? `https://github.com${href}` : href;
                   })
                   .filter(href => href.includes('github.com'));
@@ -175,13 +164,11 @@ class ScrapingService {
               if (repoLinks.length > 0) {
                 console.log(`Found ${repoLinks.length} repositories`);
                 
-                // Try to find email in commits from the first repository
                 const firstRepoUrl = repoLinks[0];
                 console.log(`Checking repository: ${firstRepoUrl}`);
                 
                 await githubPage.goto(firstRepoUrl, { waitUntil: 'networkidle2' });
                 
-                // Look for commits link
                 const commitsLink = await githubPage.evaluate(() => {
                   const links = Array.from(document.querySelectorAll('a'));
                   const commitsLink = links.find(link => 
@@ -195,7 +182,6 @@ class ScrapingService {
                   console.log(`Found commits link: ${commitsLink}`);
                   await githubPage.goto(commitsLink, { waitUntil: 'networkidle2' });
                   
-                  // Find first commit link
                   const firstCommitLink = await githubPage.evaluate(() => {
                     const commitLinks = Array.from(document.querySelectorAll('a[href*="/commit/"]'));
                     return commitLinks.length > 0 ? commitLinks[0].href : null;
@@ -204,11 +190,9 @@ class ScrapingService {
                   if (firstCommitLink) {
                     console.log(`Found commit link: ${firstCommitLink}`);
                     
-                    // Navigate to commit page and add .patch to URL
                     const patchUrl = firstCommitLink + '.patch';
                     await githubPage.goto(patchUrl, { waitUntil: 'networkidle2' });
                     
-                    // Extract email from patch content
                     const email = await githubPage.evaluate(() => {
                       const content = document.body.textContent;
                       const emailMatch = content.match(/From: .*? <([^>]+@[^>]+)>/);

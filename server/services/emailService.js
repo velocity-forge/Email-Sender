@@ -7,16 +7,16 @@ class EmailService {
   }
 
   createTransporter(emailConfig) {
-    const key = `${emailConfig.user}`;
+    const key = `${emailConfig.email}`;
     
     if (this.transporters.has(key)) {
       return this.transporters.get(key);
     }
 
-    const transporter = nodemailer.createTransporter({
+    const transporter = nodemailer.createTransport({
       service: 'gmail',
       auth: {
-        user: emailConfig.user,
+        user: emailConfig.email,
         pass: emailConfig.pass,
       },
     });
@@ -43,19 +43,11 @@ class EmailService {
 
       // Send email
       const info = await transporter.sendMail({
-        from: fromEmail,
+        from: `"${emailConfig.name || emailConfig.email}" <${fromEmail}>`,
         to: toEmail,
         subject: subject,
         html: body,
       });
-
-      // Update email status to sent
-      await EmailModel.updateEmailStatus(
-        emailRecord.id, 
-        'sent', 
-        new Date(),
-        null
-      );
 
       console.log(`Email sent successfully to ${toEmail}:`, info.messageId);
       return { success: true, messageId: info.messageId, emailId: emailRecord.id };
@@ -84,8 +76,7 @@ class EmailService {
       const result = await this.sendEmail(emailData);
       results.push(result);
       
-      // Add a small delay between emails to avoid rate limiting
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise(resolve => setTimeout(resolve, 1000));
     }
     
     return results;
@@ -99,30 +90,24 @@ class EmailService {
         const recipient = recipients[i];
         const emailConfig = emailConfigs[i % emailConfigs.length];
         
-        // Get variables for this specific recipient
         const recipientVariables = variables[recipient] || variables || {};
         
-        // Replace variables in subject and body
         let subject = template.subject;
         let body = template.content;
         
-        // Replace template variables with real data
         const templateVariables = {
           ...recipientVariables,
-          // Default variables from email config
-          my_name: emailConfig.name || 'Unknown',
-          my_location: emailConfig.location || 'Unknown',
-          // If recipient is a scraped email, use their name as developer_name
+          my_name: emailConfig.name,
+          my_location: emailConfig.location,
           developer_name: recipientVariables.developer_name || 'there'
         };
         
         Object.keys(templateVariables).forEach(key => {
-          const regex = new RegExp(`{{${key}}}`, 'g');
+          const regex = new RegExp(`{{\\s*${key}\\s*}}`, 'g');
           subject = subject.replace(regex, templateVariables[key]);
           body = body.replace(regex, templateVariables[key]);
         });
 
-        // Create email data
         const emailData = {
           fromEmail: emailConfig.email,
           toEmail: recipient,
@@ -131,7 +116,6 @@ class EmailService {
           emailConfig
         };
 
-        // Send email
         const result = await this.sendEmail(emailData);
         results.push({
           recipient,
@@ -140,9 +124,8 @@ class EmailService {
           error: result.error
         });
 
-        // Add a small delay between emails to avoid rate limiting
         if (i < recipients.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 100));
+          await new Promise(resolve => setTimeout(resolve, 1000));
         }
       }
 
