@@ -5,6 +5,9 @@ import path from 'path';
 
 dotenv.config();
 
+// Helper function to create a delay
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
 class ScrapingService {
   constructor() {
     this.maxConcurrentBrowsers = parseInt(process.env.MAX_CONCURRENT_BROWSERS) || 3;
@@ -14,277 +17,109 @@ class ScrapingService {
   }
 
   async initializeBrowser() {
-    if (!this.browser) {
-      this.browser = await puppeteer.launch({
-        headless: false,
-        userDataDir: path.resolve('./puppeteer_user_data'),
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-accelerated-2d-canvas',
-          '--no-first-run',
-          '--no-zygote',
-          '--single-process',
-          '--disable-gpu'
-        ]
-      });
+    if (!this.browser || !this.browser.isConnected()) {
+      try {
+        // Close existing browser if it exists but is disconnected
+        if (this.browser) {
+          try {
+            await this.browser.close();
+          } catch (error) {
+            console.log('Error closing existing browser:', error.message);
+          }
+        }
+        
+        this.browser = await puppeteer.launch({
+          headless: false,
+          userDataDir: path.resolve('./puppeteer_user_data'),
+          args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-accelerated-2d-canvas',
+            '--no-first-run',
+            '--no-zygote',
+            '--single-process',
+            '--disable-gpu',
+            '--disable-web-security',
+            '--disable-features=VizDisplayCompositor'
+          ],
+          ignoreDefaultArgs: ['--disable-extensions']
+        });
+        
+        // Add error handlers for browser disconnection
+        this.browser.on('disconnected', () => {
+          console.log('Browser disconnected, will reinitialize on next use');
+          this.browser = null;
+        });
+        
+      } catch (error) {
+        console.error('Error initializing browser:', error);
+        throw error;
+      }
     }
     return this.browser;
   }
 
-  async scrapeBraintrustTalent(searchQuery = '', maxResults = 100) {
-    console.log('searchQuery', searchQuery);
-    const browser = await this.initializeBrowser();
-    const page = await browser.newPage();
-    
-    try {
-      // Set user agent to avoid detection
-      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
-      
-      console.log('\n ACTION REQUIRED: Please log in to your Google/Braintrust account in the new browser window. The script will continue once you navigate to the talent page.\n');
+  async isBrowserConnected() {
+    return this.browser && this.browser.isConnected();
+  }
 
-      // Navigate to Braintrust talent page
-      await page.goto('https://app.usebraintrust.com/talent', {
-        waitUntil: 'networkidle2',
-        timeout: 120000
-      });
-
-      // Wait for the page to load
-      await page.waitForSelector('body', { timeout: 10000 });
-
-      if (searchQuery) {
-        const locationKeywords = ['united kingdom', 'canada', 'india', 'japan', 'china', 'london', 'toronto', 'mumbai', 'tokyo', 'beijing', 'california', 'texas', 'new york', 'united states', 'usa'];
-        const isLocation = locationKeywords.some(keyword => 
-          searchQuery.toLowerCase().includes(keyword.toLowerCase())
-        );
-
-        if (isLocation) {
-          console.log(`Detected location search: "${searchQuery}". Applying location filter...`);
-          
-          try {
-            // Clean up the location - take only the first location if multiple are provided
-            const cleanLocation = searchQuery.split(',')[0].trim();
-            console.log(`Using location: "${cleanLocation}"`);
-            
-            // Apply location filter using the UI interaction
-            await this.applyLocationFilter(page, cleanLocation);
-            console.log(`Successfully applied location filter for: ${cleanLocation}`);
-          } catch (error) {
-            console.error(`Failed to apply location filter for ${searchQuery}:`, error);
-            console.log('Falling back to regular search...');
-            
-            // Fallback to regular search if location filtering fails
-            try {
-              const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
-              if (searchInput) {
-                await searchInput.type(searchQuery);
-                await page.keyboard.press('Enter');
-                await page.waitForTimeout(2000);
-              }
-            } catch (searchError) {
-              console.log('Search input not found, proceeding without search');
-            }
-          }
-        } else {
-          // Regular search query - use the existing search functionality
-          console.log(`Applying regular search for: "${searchQuery}"`);
-          try {
-          const searchInput = await page.$('input[type="search"], input[placeholder*="search"], .search-input');
-          if (searchInput) {
-            await searchInput.type(searchQuery);
-            await page.keyboard.press('Enter');
-            await page.waitForTimeout(2000);
-          }
-        } catch (error) {
-          console.log('Search input not found, proceeding without search');
-        }
-      }
-      }
-
-      await page.waitForTimeout(3000);
-
-      const scrapedEmails = [];
-      let currentPage = 1;
-      let totalProfilesProcessed = 0;
-      
-      while (totalProfilesProcessed < maxResults) {
-        console.log(`Processing page ${currentPage}, profiles processed: ${totalProfilesProcessed}`);
-        
-        await page.waitForSelector('.style_talent-listing-card__link__7-HwD', { timeout: 10000 });
-        
-        // Get all talent profile links on current page
-        const profileLinks = await page.evaluate(() => {
-          const links = Array.from(document.querySelectorAll('.style_talent-listing-card__link__7-HwD'));
-          return links.map(link => link.href);
-        });
-        
-        console.log(`Found ${profileLinks.length} profiles on page ${currentPage}`);
-        
-        // Process each profile on the current page
-        for (let i = 0; i < profileLinks.length && totalProfilesProcessed < maxResults; i++) {
-          const profileUrl = profileLinks[i];
-          console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profileUrl}`);
-          
-          try {
-            await page.goto(profileUrl, { waitUntil: 'networkidle2' });
-            
-            const githubLink = await page.evaluate(() => {
-              const githubButton = document.querySelector('a[href*="github.com"][target="_blank"]');
-              return githubButton ? githubButton.href : null;
-            });
-            
-            if (githubLink) {
-              console.log(`Found GitHub link: ${githubLink}`);
-              
-              const githubPage = await browser.newPage();
-              await githubPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
-              await githubPage.goto(githubLink, { waitUntil: 'networkidle2' });
-              
-              const repoLinks = await githubPage.evaluate(() => {
-                const repos = Array.from(document.querySelectorAll('a[href*="/"][data-view-component="true"].Link'));
-                
-                return repos
-                  .filter(repo => {
-                    const href = repo.getAttribute('href');
-                    return href && 
-                           href.startsWith('/') && 
-                           !href.includes('?') && 
-                           !href.includes('#') &&
-                           href.split('/').length === 3 &&
-                           !href.includes('github.com'); 
-                  })
-                  .map(repo => {
-                    const href = repo.getAttribute('href');
-                    return href.startsWith('/') ? `https://github.com${href}` : href;
-                  })
-                  .filter(href => href.includes('github.com'));
-              });
-              
-              if (repoLinks.length > 0) {
-                console.log(`Found ${repoLinks.length} repositories`);
-                
-                const firstRepoUrl = repoLinks[0];
-                console.log(`Checking repository: ${firstRepoUrl}`);
-                
-                await githubPage.goto(firstRepoUrl, { waitUntil: 'networkidle2' });
-                
-                const commitsLink = await githubPage.evaluate(() => {
-                  const links = Array.from(document.querySelectorAll('a'));
-                  const commitsLink = links.find(link => 
-                    link.textContent.includes('commits') || 
-                    link.href.includes('/commits')
-                  );
-                  return commitsLink ? commitsLink.href : null;
-                });
-                
-                if (commitsLink) {
-                  console.log(`Found commits link: ${commitsLink}`);
-                  await githubPage.goto(commitsLink, { waitUntil: 'networkidle2' });
-                  
-                  const firstCommitLink = await githubPage.evaluate(() => {
-                    const commitLinks = Array.from(document.querySelectorAll('a[href*="/commit/"]'));
-                    return commitLinks.length > 0 ? commitLinks[0].href : null;
-                  });
-                  
-                  if (firstCommitLink) {
-                    console.log(`Found commit link: ${firstCommitLink}`);
-                    
-                    const patchUrl = firstCommitLink + '.patch';
-                    await githubPage.goto(patchUrl, { waitUntil: 'networkidle2' });
-                    
-                    const email = await githubPage.evaluate(() => {
-                      const content = document.body.textContent;
-                      const emailMatch = content.match(/From: .*? <([^>]+@[^>]+)>/);
-                      return emailMatch ? emailMatch[1] : null;
-                    });
-                    
-                    if (email) {
-                      console.log(`Found email: ${email}`);
-                      scrapedEmails.push({
-                        email: email,
-                        name: '',
-                        location: searchQuery,
-                        skills: '',
-                        search_location: searchQuery,
-                        page: currentPage,
-                        profile_url: profileUrl
-                      });
-                    } else {
-                      console.log('No email found in commit patch');
-                    }
-                  } else {
-                    console.log('No commit links found');
-                  }
-                } else {
-                  console.log('No commits link found');
-                }
-              } else {
-                console.log('No repositories found');
-              }
-              
-              await githubPage.close();
-            } else {
-              console.log('No GitHub link found on profile');
-            }
-            
-            totalProfilesProcessed++;
-            
-          } catch (profileError) {
-            console.error(`Error processing profile ${profileUrl}:`, profileError);
-            continue;
-          }
-        }
-        
-        // Check if there are more pages
-        const hasNextPage = await page.evaluate(() => {
-          const nextButton = document.querySelector('button[aria-label="Go to next page"]');
-          return nextButton && !nextButton.disabled;
-        });
-        
-        if (hasNextPage && totalProfilesProcessed < maxResults) {
-          console.log('Moving to next page...');
-          await page.click('button[aria-label="Go to next page"]');
-          await page.waitForTimeout(2000);
-          currentPage++;
-        } else {
-          console.log('No more pages or reached max profiles limit');
-          break;
-        }
-      }
-      
-      console.log(`Scraping completed. Found ${scrapedEmails.length} emails from ${totalProfilesProcessed} profiles`);
-      return scrapedEmails;
-
-    } catch (error) {
-      console.error('Error scraping Braintrust:', error);
-      console.error('\nScraping failed. Please ensure you are logged in and can access the Braintrust talent page before running another job.');
-      throw error;
+  async ensureBrowserConnection() {
+    if (!await this.isBrowserConnected()) {
+      console.log('Browser not connected, reinitializing...');
+      await this.initializeBrowser();
     }
+    return this.browser;
   }
 
   async scrapeBraintrustTalentEnhanced(searchQuery = '', maxResults = 100, pageNumber = 1) {
     console.log('Starting enhanced Braintrust talent scraping for:', searchQuery, 'page:', pageNumber);
-    const browser = await this.initializeBrowser();
-    const page = await browser.newPage();
+    
+    let browser = null;
+    let page = null;
     
     try {
+      browser = await this.ensureBrowserConnection();
+      page = await browser.newPage();
+      
       // Set user agent to avoid detection
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
       
       console.log('\n ACTION REQUIRED: Please log in to your Google/Braintrust account in the new browser window. The script will continue once you navigate to the talent page.\n');
 
-      // Navigate to Braintrust talent page
+      // Navigate to Braintrust talent page with retry logic
       let talentUrl = 'https://app.usebraintrust.com/talent';
+      let navigationSuccess = false;
+      let retryCount = 0;
+      const maxRetries = 3;
       
-      await page.goto(talentUrl, {
-        waitUntil: 'networkidle2',
-        timeout: 120000
-      });
+      while (!navigationSuccess && retryCount < maxRetries) {
+        try {
+          await page.goto(talentUrl, {
+            waitUntil: 'networkidle2',
+            timeout: 120000
+          });
+          navigationSuccess = true;
+        } catch (error) {
+          retryCount++;
+          console.log(`Navigation attempt ${retryCount} failed:`, error.message);
+          if (retryCount < maxRetries) {
+            await delay(2000);
+            // Reinitialize browser if connection was lost
+            if (error.message.includes('Protocol error') || error.message.includes('Connection closed')) {
+              browser = await this.ensureBrowserConnection();
+              page = await browser.newPage();
+              await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+            }
+          } else {
+            throw error;
+          }
+        }
+      }
 
       // Wait for the page to load completely
       await page.waitForSelector('body', { timeout: 10000 });
-      await page.waitForTimeout(3000); // Additional wait to ensure page is fully loaded
+      await delay(3000); // Additional wait to ensure page is fully loaded
 
       // Apply location filter if searchQuery is a location
       if (searchQuery) {
@@ -297,35 +132,59 @@ class ScrapingService {
           console.log(`Detected location search: "${searchQuery}". Applying location filter...`);
           try {
             const cleanLocation = searchQuery.split(',')[0].trim();
-            await this.applyLocationFilter(page, cleanLocation);
+            await this.applyLocationFilter(page, cleanLocation, pageNumber);
             console.log(`Successfully applied location filter for: ${cleanLocation}`);
             
             // Wait for the URL to update after applying filter
-            await page.waitForTimeout(3000);
+            await delay(3000);
           } catch (error) {
             console.error(`Failed to apply location filter for ${searchQuery}:`, error);
           }
         }
       }
 
-      // Now append page parameter to the current URL
+      // Now append page parameter to the current URL with retry logic
       if (pageNumber > 1) {
-        const currentUrl = page.url();
-        const separator = currentUrl.includes('?') ? '&' : '?';
-        const newUrl = `${currentUrl}${separator}page=${pageNumber}`;
-        console.log(`Navigating to page ${pageNumber}: ${newUrl}`);
+        let pageNavigationSuccess = false;
+        retryCount = 0;
         
-        await page.goto(newUrl, {
-          waitUntil: 'networkidle2',
-          timeout: 30000
-        });
-        
-        // Wait for the page to load
-        await page.waitForTimeout(3000);
+        while (!pageNavigationSuccess && retryCount < maxRetries) {
+          try {
+            const currentUrl = page.url();
+            const separator = currentUrl.includes('?') ? '&' : '?';
+            const newUrl = `${currentUrl}${separator}page=${pageNumber}`;
+            console.log(`Navigating to page ${pageNumber}: ${newUrl}`);
+            
+            await page.goto(newUrl, {
+              waitUntil: 'networkidle2',
+              timeout: 30000
+            });
+            
+            await delay(3000);
+            pageNavigationSuccess = true;
+          } catch (error) {
+            retryCount++;
+            console.log(`Page navigation attempt ${retryCount} failed:`, error.message);
+            if (retryCount < maxRetries) {
+              await delay(2000);
+              // Reinitialize browser if connection was lost
+              if (error.message.includes('Protocol error') || error.message.includes('Connection closed')) {
+                browser = await this.ensureBrowserConnection();
+                page = await browser.newPage();
+                await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+                // Navigate back to talent page
+                await page.goto('https://app.usebraintrust.com/talent', {
+                  waitUntil: 'networkidle2',
+                  timeout: 120000
+                });
+                await delay(3000);
+              }
+            } else {
+              throw error;
+            }
+          }
+        }
       }
-
-      // Wait for results to load
-      await page.waitForTimeout(3000);
 
       const scrapedEmails = [];
       let currentPage = pageNumber;
@@ -343,7 +202,7 @@ class ScrapingService {
           while (profileData.length === 0 && retryCount < maxRetries) {
             try {
               await page.waitForSelector('.style_talent-listing-card__link__7-HwD', { timeout: 10000 });
-              await page.waitForTimeout(2000); // Wait for dynamic content to load
+              await delay(2000); // Wait for dynamic content to load
               
               // Extract profile information including name, location, skills, and profile URL
               profileData = await page.evaluate(() => {
@@ -390,12 +249,12 @@ class ScrapingService {
               if (profileData.length === 0) {
                 console.log(`No profile data found on attempt ${retryCount + 1}, retrying...`);
                 retryCount++;
-                await page.waitForTimeout(2000);
+                await delay(2000);
               }
             } catch (error) {
               console.log(`Error finding profile data on attempt ${retryCount + 1}:`, error.message);
               retryCount++;
-              await page.waitForTimeout(2000);
+              await delay(2000);
             }
           }
           
@@ -412,14 +271,41 @@ class ScrapingService {
             console.log(`Processing profile ${totalProfilesProcessed + 1}/${maxResults}: ${profile.name} - ${profile.profileUrl}`);
             
             try {
-              // Navigate to individual profile page with proper error handling
-              await page.goto(profile.profileUrl, { 
-                waitUntil: 'networkidle2',
-                timeout: 30000 
-              });
+              // Navigate to individual profile page with proper error handling and retry logic
+              let profileNavigationSuccess = false;
+              retryCount = 0;
               
-              // Wait for page to load completely
-              await page.waitForTimeout(2000);
+              while (!profileNavigationSuccess && retryCount < maxRetries) {
+                try {
+                  await page.goto(profile.profileUrl, { 
+                    waitUntil: 'networkidle2',
+                    timeout: 30000 
+                  });
+                  
+                  // Wait for page to load completely
+                  await delay(2000);
+                  profileNavigationSuccess = true;
+                } catch (error) {
+                  retryCount++;
+                  console.log(`Profile navigation attempt ${retryCount} failed:`, error.message);
+                  if (retryCount < maxRetries) {
+                    await delay(2000);
+                    // Reinitialize browser if connection was lost
+                    if (error.message.includes('Protocol error') || error.message.includes('Connection closed')) {
+                      browser = await this.ensureBrowserConnection();
+                      page = await browser.newPage();
+                      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+                    }
+                  } else {
+                    console.log(`Failed to navigate to profile after ${maxRetries} attempts, skipping...`);
+                    break;
+                  }
+                }
+              }
+              
+              if (!profileNavigationSuccess) {
+                continue; // Skip this profile and move to next
+              }
               
               // Look for GitHub link with error handling
               let githubLink = null;
@@ -437,16 +323,29 @@ class ScrapingService {
                 console.log(`Found GitHub link: ${githubLink}`);
                 
                 try {
-                  // Open GitHub profile in new tab
-                  const githubPage = await browser.newPage();
-                  await githubPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
-                  await githubPage.goto(githubLink, { 
-                    waitUntil: 'networkidle2',
-                    timeout: 30000 
-                  });
-                  
-                  // Wait for GitHub page to load
-                  await githubPage.waitForTimeout(2000);
+                  // Open GitHub profile in new tab with error handling
+                  let githubPage = null;
+                  try {
+                    githubPage = await browser.newPage();
+                    await githubPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+                    await githubPage.goto(githubLink, { 
+                      waitUntil: 'networkidle2',
+                      timeout: 30000 
+                    });
+                    
+                    // Wait for GitHub page to load
+                    await delay(2000);
+                  } catch (githubNavError) {
+                    console.log('Error navigating to GitHub page:', githubNavError.message);
+                    if (githubPage) {
+                      try {
+                        await githubPage.close();
+                      } catch (closeError) {
+                        console.log('Error closing GitHub page:', closeError.message);
+                      }
+                    }
+                    continue; // Skip this profile and move to next
+                  }
                   
                   // Look for repository links with error handling
                   let repoLinks = [];
@@ -489,7 +388,7 @@ class ScrapingService {
                       waitUntil: 'networkidle2',
                       timeout: 30000 
                     });
-                    await githubPage.waitForTimeout(2000);
+                    await delay(2000);
                     
                     // Look for commits link with error handling
                     let commitsLink = null;
@@ -512,7 +411,7 @@ class ScrapingService {
                         waitUntil: 'networkidle2',
                         timeout: 30000 
                       });
-                      await githubPage.waitForTimeout(2000);
+                      await delay(2000);
                       
                       // Find first commit link with error handling
                       let firstCommitLink = null;
@@ -534,7 +433,7 @@ class ScrapingService {
                           waitUntil: 'networkidle2',
                           timeout: 30000 
                         });
-                        await githubPage.waitForTimeout(2000);
+                        await delay(2000);
                         
                         // Extract email from patch content with error handling
                         let email = null;
@@ -627,9 +526,24 @@ class ScrapingService {
                     console.log('No repositories found');
                   }
                   
-                  await githubPage.close();
+                  // Always close GitHub page to prevent memory leaks
+                  if (githubPage) {
+                    try {
+                      await githubPage.close();
+                    } catch (closeError) {
+                      console.log('Error closing GitHub page:', closeError.message);
+                    }
+                  }
                 } catch (githubError) {
                   console.error('Error processing GitHub profile:', githubError.message);
+                  // Ensure GitHub page is closed even if there's an error
+                  if (githubPage) {
+                    try {
+                      await githubPage.close();
+                    } catch (closeError) {
+                      console.log('Error closing GitHub page after error:', closeError.message);
+                    }
+                  }
                 }
               } else {
                 console.log('No GitHub link found on profile');
@@ -646,26 +560,172 @@ class ScrapingService {
           // Check if there are more pages with error handling
           let hasNextPage = false;
           try {
+            // First, let's log the current page URL to understand where we are
+            const currentUrl = await page.url();
+            console.log(`Current page URL: ${currentUrl}`);
+            
+            // Check if we're on an individual profile page (which won't have pagination)
+            if (currentUrl.includes('/talent/') && currentUrl.match(/\/talent\/\d+/)) {
+              console.log('⚠️  Currently on individual profile page - need to go back to listing page');
+              
+              // Navigate back to the main talent listing page
+              const baseUrl = currentUrl.split('/talent/')[0] + '/talent/';
+              const urlParams = new URLSearchParams();
+              
+              // Preserve any existing query parameters
+              if (currentUrl.includes('place_id=')) {
+                const placeIdMatch = currentUrl.match(/place_id=([^&]+)/);
+                if (placeIdMatch) {
+                  urlParams.set('place_id', placeIdMatch[1]);
+                }
+              }
+              
+              // Add the current page number
+              urlParams.set('page', currentPage.toString());
+              
+              const listingPageUrl = `${baseUrl}?${urlParams.toString()}`;
+              console.log(`🔄 Navigating back to listing page: ${listingPageUrl}`);
+              
+              try {
+                await page.goto(listingPageUrl, {
+                  waitUntil: 'networkidle2',
+                  timeout: 30000
+                });
+                
+                await delay(2000); // Wait for the page to load
+                console.log(`✅ Now on listing page: ${await page.url()}`);
+              } catch (navError) {
+                console.log('❌ Navigation failed, trying to reconnect...');
+                
+                // Try to reconnect to browser and create new page
+                try {
+                  browser = await this.ensureBrowserConnection();
+                  page = await browser.newPage();
+                  await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+                  
+                  // Navigate directly to the listing page
+                  await page.goto(listingPageUrl, {
+                    waitUntil: 'networkidle2',
+                    timeout: 30000
+                  });
+                  
+                  await delay(2000);
+                  console.log(`✅ Reconnected and now on listing page: ${await page.url()}`);
+                } catch (reconnectError) {
+                  console.log('❌ Reconnection failed:', reconnectError.message);
+                  // Continue without pagination check
+                  hasNextPage = false;
+                  console.log(`📄 Next page available: ${hasNextPage}`);
+                  break;
+                }
+              }
+            }
+            
+            // Now check for next page
             hasNextPage = await page.evaluate(() => {
-              const nextButton = document.querySelector('button[aria-label="Go to next page"]');
-              return nextButton && !nextButton.disabled;
+              console.log('🔍 Checking for next page button...');
+              
+              // Look for the next page link using the correct selector from the HTML
+              const nextButton = document.querySelector('a[aria-label="Go to next page"]');
+              
+              console.log('All pagination elements found:', {
+                total: document.querySelectorAll('a[aria-label*="page"]').length,
+                nextButton: nextButton ? 'found' : 'not found',
+                allPaginationLinks: Array.from(document.querySelectorAll('a[aria-label*="page"]')).map(el => ({
+                  ariaLabel: el.getAttribute('aria-label'),
+                  href: el.href,
+                  classes: el.className,
+                  ariaDisabled: el.getAttribute('aria-disabled'),
+                  tabIndex: el.tabIndex
+                }))
+              });
+              
+              // For <a> tags, we need to check different properties than for buttons
+              if (nextButton) {
+                // Check if the link is disabled using multiple indicators
+                const isDisabled = nextButton.classList.contains('Mui-disabled') || 
+                                 nextButton.hasAttribute('disabled') ||
+                                 nextButton.getAttribute('aria-disabled') === 'true' ||
+                                 nextButton.style.pointerEvents === 'none' ||
+                                 nextButton.style.opacity === '0.5' ||
+                                 nextButton.tabIndex === -1;
+                
+                const hasValidHref = nextButton.href && nextButton.href !== 'javascript:void(0)' && nextButton.href !== '#';
+                
+                return !isDisabled && hasValidHref;
+              }
+              
+              // Fallback: Try to find next page link using different selectors
+              console.log('Trying fallback selectors for next page...');
+              
+              // Method 1: Look for any link with "next" in aria-label
+              const nextLink1 = document.querySelector('a[aria-label*="next"]');
+              if (nextLink1) {
+                console.log('Found next link with fallback 1:', nextLink1.href);
+                const isDisabled = nextLink1.classList.contains('Mui-disabled') || 
+                                 nextLink1.getAttribute('aria-disabled') === 'true';
+                return !isDisabled && nextLink1.href;
+              }
+              
+              // Method 2: Look for link with NavigateNextIcon
+              const nextLink2 = document.querySelector('a svg[data-testid="NavigateNextIcon"]');
+              if (nextLink2) {
+                const parentLink = nextLink2.closest('a');
+                if (parentLink) {
+                  console.log('Found next link with NavigateNextIcon:', parentLink.href);
+                  const isDisabled = parentLink.classList.contains('Mui-disabled') || 
+                                   parentLink.getAttribute('aria-disabled') === 'true';
+                  return !isDisabled && parentLink.href;
+                }
+              }
+              
+              // Method 3: Look for any pagination link that's not disabled
+              const allPaginationLinks = document.querySelectorAll('a[href*="page="]');
+              for (const link of allPaginationLinks) {
+                const isDisabled = link.classList.contains('Mui-disabled') || 
+                                 link.getAttribute('aria-disabled') === 'true';
+                if (!isDisabled && link.href.includes('page=')) {
+                  const currentPageMatch = window.location.href.match(/page=(\d+)/);
+                  const linkPageMatch = link.href.match(/page=(\d+)/);
+                  if (currentPageMatch && linkPageMatch) {
+                    const currentPage = parseInt(currentPageMatch[1]);
+                    const linkPage = parseInt(linkPageMatch[1]);
+                    if (linkPage > currentPage) {
+                      console.log('Found next page link with page number check:', link.href);
+                      return true;
+                    }
+                  }
+                }
+              }
+              
+              return false;
             });
           } catch (evalError) {
-            console.log('Error checking for next page:', evalError.message);
+            console.log('❌ Error checking for next page:', evalError.message);
+            console.log('Error stack:', evalError.stack);
+            // If there's an error, assume no next page
+            hasNextPage = false;
           }
           
+          console.log(`📄 Next page available: ${hasNextPage}`);
+          
+          // Navigate to next page if we've processed all profiles on current page (20 profiles) 
+          // and haven't reached maxResults yet
           if (hasNextPage && totalProfilesProcessed < maxResults) {
-            console.log('Moving to next page...');
+            console.log(`Processed all ${profileData.length} profiles on page ${currentPage}, moving to next page...`);
             try {
-              await page.click('button[aria-label="Go to next page"]');
-              await page.waitForTimeout(3000);
+              await page.click('a[aria-label="Go to next page"]');
+              await delay(3000);
               currentPage++;
             } catch (navError) {
               console.error('Error navigating to next page:', navError.message);
               break;
             }
+          } else if (totalProfilesProcessed >= maxResults) {
+            console.log(`Reached max profiles limit (${maxResults}), stopping...`);
+            break;
           } else {
-            console.log('No more pages or reached max profiles limit');
+            console.log('No more pages available');
             break;
           }
           
@@ -681,6 +741,15 @@ class ScrapingService {
     } catch (error) {
       console.error('Error in enhanced Braintrust scraping:', error);
       throw error;
+    } finally {
+      // Ensure proper cleanup even if there's an error
+      try {
+        if (page && !page.isClosed()) {
+          await page.close();
+        }
+      } catch (cleanupError) {
+        console.log('Error during page cleanup:', cleanupError.message);
+      }
     }
   }
 
@@ -844,7 +913,7 @@ class ScrapingService {
           await this.applyLocationFilter(page, location);
           
           // Wait for results to load
-          await page.waitForTimeout(3000);
+          await delay(3000);
           
           // Extract emails from current location
           const locationEmails = await this.extractEmailsFromPage(page, location);
@@ -866,7 +935,7 @@ class ScrapingService {
     }
   }
 
-  async applyLocationFilter(page, location) {
+  async applyLocationFilter(page, location, pageNumber) {
     try {
       // Look for location button - find button containing span with title="Location"
       const locationButton = await page.evaluate(() => {
@@ -906,7 +975,7 @@ class ScrapingService {
       });
 
       // Wait a bit for the popup to fully load
-      await page.waitForTimeout(1000);
+      await delay(1000);
 
       // Find the location input field
       const locationInput = await page.$('#location, .MuiAutocomplete-input');
@@ -920,45 +989,133 @@ class ScrapingService {
       await locationInput.type(location);
       
       // Wait for suggestions to appear
-      await page.waitForTimeout(1000);
+      await delay(1000);
       
       // Press Enter to select the first suggestion
       await page.keyboard.press('Enter');
       
       // Wait for the selection to be applied
-      await page.waitForTimeout(1000);
+      await delay(1000);
 
-      // Look for and click the Apply button
-      const applyButton = await page.evaluate(() => {
-        const buttons = Array.from(document.querySelectorAll('.css-8az1x, button[type="button"]'));
-        console.log('buttons', buttons);
-        const applyButton = buttons.find(button => {
-          // Get the text content and clean it up
-          const text = button.textContent.trim();
-          // Check if the text starts with "Apply" (ignoring any trailing content from child elements)
-          return text.startsWith('Apply');
-        });
-        return applyButton;
-      });
+      // Improved Apply button detection with multiple strategies
+      let applyButtonClicked = false;
       
-      if (applyButton) {
-        await page.evaluate(() => {
-          const buttons = Array.from(document.querySelectorAll('.css-8az1x, button[type="button"]'));
+      // Strategy 1: Look for button with exact text "Apply"
+      try {
+        const applyButton = await page.evaluate(() => {
+          const buttons = Array.from(document.querySelectorAll('button'));
           const applyButton = buttons.find(button => {
             const text = button.textContent.trim();
-            return text.startsWith('Apply');
+            return text === 'Apply';
           });
-          if (applyButton) {
-            applyButton.click();
-          }
+          return applyButton;
         });
-        console.log(`Applied location filter: ${location}`);
-      } else {
+        
+        if (applyButton) {
+          await page.evaluate(() => {
+            const buttons = Array.from(document.querySelectorAll('button'));
+            const applyButton = buttons.find(button => {
+              const text = button.textContent.trim();
+              return text === 'Apply';
+            });
+            if (applyButton) {
+              applyButton.click();
+            }
+          });
+          console.log(`Applied location filter: ${location}`);
+          applyButtonClicked = true;
+        }
+      } catch (error) {
+        console.log('Strategy 1 failed:', error.message);
+      }
+      
+      // Strategy 2: Look for button with class css-8az1x and text containing "Apply"
+      if (!applyButtonClicked) {
+        try {
+          const applyButton = await page.evaluate(() => {
+            const buttons = Array.from(document.querySelectorAll('.css-8az1x'));
+            const applyButton = buttons.find(button => {
+              const text = button.textContent.trim();
+              return text.includes('Apply');
+            });
+            return applyButton;
+          });
+          
+          if (applyButton) {
+            await page.evaluate(() => {
+              const buttons = Array.from(document.querySelectorAll('.css-8az1x'));
+              const applyButton = buttons.find(button => {
+                const text = button.textContent.trim();
+                return text.includes('Apply');
+              });
+              if (applyButton) {
+                applyButton.click();
+              }
+            });
+            console.log(`Applied location filter using css-8az1x: ${location}`);
+            applyButtonClicked = true;
+          }
+        } catch (error) {
+          console.log('Strategy 2 failed:', error.message);
+        }
+      }
+      
+      // Strategy 3: Look for any button with text starting with "Apply"
+      if (!applyButtonClicked) {
+        try {
+          const applyButton = await page.evaluate(() => {
+            const buttons = Array.from(document.querySelectorAll('button'));
+            const applyButton = buttons.find(button => {
+              const text = button.textContent.trim();
+              return text.startsWith('Apply');
+            });
+            return applyButton;
+          });
+          
+          if (applyButton) {
+            await page.evaluate(() => {
+              const buttons = Array.from(document.querySelectorAll('button'));
+              const applyButton = buttons.find(button => {
+                const text = button.textContent.trim();
+                return text.startsWith('Apply');
+              });
+              if (applyButton) {
+                applyButton.click();
+              }
+            });
+            console.log(`Applied location filter using text starts with Apply: ${location}`);
+            applyButtonClicked = true;
+          }
+        } catch (error) {
+          console.log('Strategy 3 failed:', error.message);
+        }
+      }
+      
+      // Strategy 4: Try clicking by XPath
+      if (!applyButtonClicked) {
+        try {
+          const applyButton = await page.evaluateHandle(() => {
+            const xpath = "//button[contains(text(), 'Apply')]";
+            const result = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+            return result.singleNodeValue;
+          });
+          
+          if (applyButton) {
+            await applyButton.click();
+            console.log(`Applied location filter using XPath: ${location}`);
+            applyButtonClicked = true;
+          }
+        } catch (error) {
+          console.log('Strategy 4 failed:', error.message);
+        }
+      }
+
+      if (!applyButtonClicked) {
         console.log('Apply button not found, location filter may have been applied automatically');
       }
 
       // Wait for the filter to be applied and results to load
-      await page.waitForTimeout(3000);
+      await delay(3000);
 
     } catch (error) {
       console.error(`Error applying location filter for ${location}:`, error);

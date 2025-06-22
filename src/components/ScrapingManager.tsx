@@ -232,7 +232,6 @@ const ScrapingManager: React.FC = () => {
               value={page}
               onChange={(e) => setPage(parseInt(e.target.value) || 1)}
               min="1"
-              max="100"
               className="input-field"
             />
             <p className="mt-1 text-sm text-secondary-500">
