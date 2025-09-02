@@ -72,20 +72,20 @@ app.get('/api/templates', async (req, res) => {
 
 app.post('/api/templates', async (req, res) => {
   try {
-    const { name, subject, content } = req.body;
+    const { name, subject, body } = req.body;
     
     // Validate required fields
-    if (!name || !subject || !content) {
+    if (!name || !subject || !body) {
       return res.status(400).json({ 
         success: false,
-        error: 'Missing required fields: name, subject, content' 
+        error: 'Missing required fields: name, subject, body' 
       });
     }
     
     const template = await EmailModel.createTemplate({
       name,
       subject,
-      content
+      body
     });
     res.status(201).json({ success: true, template });
   } catch (error) {
@@ -97,11 +97,11 @@ app.post('/api/templates', async (req, res) => {
 app.put('/api/templates/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, subject, content } = req.body;
+    const { name, subject, body } = req.body;
     const template = await EmailModel.updateTemplate(parseInt(id), {
       name,
       subject,
-      content
+      body
     });
     res.json({ success: true, template });
   } catch (error) {

@@ -1,5 +1,5 @@
 import { db } from '../config/database.js';
-import { emails, emailTemplates, emailJobs, scrapingJobs, scrapedEmails } from '../db/schema.ts';
+import { emails, emailTemplates, emailJobs, scrapingJobs, scrapedEmails } from '../db/schema.js';
 import { eq, desc, and, gte, lte } from 'drizzle-orm';
 
 export class EmailModel {

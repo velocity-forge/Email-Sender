@@ -5,7 +5,6 @@ import path from 'path';
 
 dotenv.config();
 
-// Helper function to create a delay
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 class ScrapingService {
@@ -19,7 +18,6 @@ class ScrapingService {
   async initializeBrowser() {
     if (!this.browser || !this.browser.isConnected()) {
       try {
-        // Close existing browser if it exists but is disconnected
         if (this.browser) {
           try {
             await this.browser.close();
@@ -46,7 +44,6 @@ class ScrapingService {
           ignoreDefaultArgs: ['--disable-extensions']
         });
         
-        // Add error handlers for browser disconnection
         this.browser.on('disconnected', () => {
           console.log('Browser disconnected, will reinitialize on next use');
           this.browser = null;
@@ -72,7 +69,7 @@ class ScrapingService {
     return this.browser;
   }
 
-  async scrapeBraintrustTalentEnhanced(searchQuery = '', maxResults = 100, pageNumber = 1) {
+  async scrapeBraintrustTalentEnhanced(searchQuery = '', maxResults = 500, pageNumber = 1) {
     console.log('Starting enhanced Braintrust talent scraping for:', searchQuery, 'page:', pageNumber);
     
     let browser = null;
@@ -82,12 +79,8 @@ class ScrapingService {
       browser = await this.ensureBrowserConnection();
       page = await browser.newPage();
       
-      // Set user agent to avoid detection
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
       
-      console.log('\n ACTION REQUIRED: Please log in to your Google/Braintrust account in the new browser window. The script will continue once you navigate to the talent page.\n');
-
-      // Navigate to Braintrust talent page with retry logic
       let talentUrl = 'https://app.usebraintrust.com/talent';
       let navigationSuccess = false;
       let retryCount = 0;
@@ -119,7 +112,7 @@ class ScrapingService {
 
       // Wait for the page to load completely
       await page.waitForSelector('body', { timeout: 10000 });
-      await delay(3000); // Additional wait to ensure page is fully loaded
+      await delay(3000);
 
       // Apply location filter if searchQuery is a location
       if (searchQuery) {
@@ -135,7 +128,6 @@ class ScrapingService {
             await this.applyLocationFilter(page, cleanLocation, pageNumber);
             console.log(`Successfully applied location filter for: ${cleanLocation}`);
             
-            // Wait for the URL to update after applying filter
             await delay(3000);
           } catch (error) {
             console.error(`Failed to apply location filter for ${searchQuery}:`, error);
@@ -164,15 +156,12 @@ class ScrapingService {
             pageNavigationSuccess = true;
           } catch (error) {
             retryCount++;
-            console.log(`Page navigation attempt ${retryCount} failed:`, error.message);
             if (retryCount < maxRetries) {
               await delay(2000);
-              // Reinitialize browser if connection was lost
               if (error.message.includes('Protocol error') || error.message.includes('Connection closed')) {
                 browser = await this.ensureBrowserConnection();
                 page = await browser.newPage();
                 await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
-                // Navigate back to talent page
                 await page.goto('https://app.usebraintrust.com/talent', {
                   waitUntil: 'networkidle2',
                   timeout: 120000
@@ -890,32 +879,25 @@ class ScrapingService {
     const allEmails = [];
     
     try {
-      // Set user agent to avoid detection
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
       
       console.log('\n ACTION REQUIRED: Please log in to your account in the new browser window. The script will continue once you navigate to the talent page.\n');
 
-      // Navigate to the talent page
       await page.goto('https://app.usebraintrust.com/talent', {
         waitUntil: 'networkidle2',
         timeout: 120000
       });
 
-      // Wait for the page to load
       await page.waitForSelector('body', { timeout: 10000 });
 
-      // Process each location
       for (const location of locations) {
         console.log(`Processing location: ${location}`);
         
         try {
-          // Apply location filter
           await this.applyLocationFilter(page, location);
           
-          // Wait for results to load
           await delay(3000);
           
-          // Extract emails from current location
           const locationEmails = await this.extractEmailsFromPage(page, location);
           allEmails.push(...locationEmails);
           
@@ -923,7 +905,6 @@ class ScrapingService {
           
         } catch (error) {
           console.error(`Error processing location ${location}:`, error);
-          // Continue with next location
         }
       }
 
@@ -937,7 +918,6 @@ class ScrapingService {
 
   async applyLocationFilter(page, location, pageNumber) {
     try {
-      // Look for location button - find button containing span with title="Location"
       const locationButton = await page.evaluate(() => {
         const locationSpan = document.querySelector('span[title="Location"]');
         if (locationSpan) {
@@ -950,8 +930,6 @@ class ScrapingService {
         console.log('Found location button, clicking...');
         await page.click('span[title="Location"]');
       } else {
-        console.log('Location button not found, trying alternative selectors...');
-        // Try alternative selectors based on the HTML structure you provided
         const alternativeSelectors = [
           'button:has(svg[viewBox="0 0 11 14"])',
           'button:has(.style_button__icon__N0xIj)',
@@ -968,39 +946,21 @@ class ScrapingService {
           }
         }
       }
-
-      // Wait for the location popup to appear
       await page.waitForSelector('.style_popover-content__9uguX, [data-testid="multiple-location-field"], .MuiAutocomplete-root', { 
         timeout: 10000 
       });
-
-      // Wait a bit for the popup to fully load
       await delay(1000);
-
-      // Find the location input field
       const locationInput = await page.$('#location, .MuiAutocomplete-input');
       
       if (!locationInput) {
         throw new Error('Location input field not found');
       }
-
-      // Clear the input and type the location
       await locationInput.click();
       await locationInput.type(location);
-      
-      // Wait for suggestions to appear
       await delay(1000);
-      
-      // Press Enter to select the first suggestion
       await page.keyboard.press('Enter');
-      
-      // Wait for the selection to be applied
       await delay(1000);
-
-      // Improved Apply button detection with multiple strategies
       let applyButtonClicked = false;
-      
-      // Strategy 1: Look for button with exact text "Apply"
       try {
         const applyButton = await page.evaluate(() => {
           const buttons = Array.from(document.querySelectorAll('button'));
@@ -1028,8 +988,7 @@ class ScrapingService {
       } catch (error) {
         console.log('Strategy 1 failed:', error.message);
       }
-      
-      // Strategy 2: Look for button with class css-8az1x and text containing "Apply"
+
       if (!applyButtonClicked) {
         try {
           const applyButton = await page.evaluate(() => {
@@ -1059,8 +1018,7 @@ class ScrapingService {
           console.log('Strategy 2 failed:', error.message);
         }
       }
-      
-      // Strategy 3: Look for any button with text starting with "Apply"
+
       if (!applyButtonClicked) {
         try {
           const applyButton = await page.evaluate(() => {
@@ -1090,8 +1048,7 @@ class ScrapingService {
           console.log('Strategy 3 failed:', error.message);
         }
       }
-      
-      // Strategy 4: Try clicking by XPath
+
       if (!applyButtonClicked) {
         try {
           const applyButton = await page.evaluateHandle(() => {
@@ -1113,8 +1070,6 @@ class ScrapingService {
       if (!applyButtonClicked) {
         console.log('Apply button not found, location filter may have been applied automatically');
       }
-
-      // Wait for the filter to be applied and results to load
       await delay(3000);
 
     } catch (error) {
@@ -1127,35 +1082,23 @@ class ScrapingService {
     try {
       const emails = await page.evaluate((location) => {
         const results = [];
-        
-        // Look for profile cards or list items
         const profileElements = document.querySelectorAll('.talent-card, .profile-card, .user-card, [data-testid*="talent"], [data-testid*="profile"], .css-1oi6jqs');
         
         for (const element of profileElements) {
-          // Extract name
           const nameElement = element.querySelector('.name, .full-name, h3, h4, [data-testid*="name"]');
           const name = nameElement ? nameElement.textContent.trim() : '';
-          
-          // Extract company
           const companyElement = element.querySelector('.company, .organization, .employer, [data-testid*="company"]');
           const company = companyElement ? companyElement.textContent.trim() : '';
-          
-          // Extract profile URL
           const profileLink = element.querySelector('a[href*="/talent/"], a[href*="/profile/"]');
           const profile = profileLink ? profileLink.href : '';
-          
-          // Try to extract email from various sources
           let email = '';
-          
-          // Check for email in text content
           const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
           const textContent = element.textContent;
           const emailMatches = textContent.match(emailRegex);
           if (emailMatches) {
             email = emailMatches[0];
           }
-          
-          // Check for email in data attributes
+
           if (!email) {
             const emailAttr = element.getAttribute('data-email') || 
                             element.getAttribute('data-user-email') ||

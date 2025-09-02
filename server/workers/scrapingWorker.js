@@ -7,7 +7,6 @@ export const scrapingJobSchema = z.object({
   maxEmails: z.number().optional(),
   userId: z.string().optional(),
 }).refine((data) => {
-  // searchQuery must be provided
   return data.searchQuery && data.searchQuery.trim() !== '';
 }, {
   message: "searchQuery must be provided"
@@ -24,7 +23,7 @@ export const scrapingJobResponseSchema = z.object({
   searchQuery: z.string(),
 });
 
-const REQUEST_TIMEOUT = 1800000; // 30 minutes
+const REQUEST_TIMEOUT = 1800000;
 
 export const worker = async (job) => {
   await job.updateProgress(1);
@@ -32,7 +31,6 @@ export const worker = async (job) => {
   
   const data = job.data;
   
-  // Validate job data
   try {
     scrapingJobSchema.parse(data);
   } catch (error) {
@@ -50,14 +48,12 @@ export const worker = async (job) => {
     await job.updateProgress(20);
     await job.log(`Starting scraping with query: "${data.searchQuery}"`);
     
-    // Use the enhanced startScrapingJob method that handles both regular search and location-based search
     const enrichedProfiles = await scrapingService.startScrapingJob(
       job.id,
       data.searchQuery,
       data.maxEmails || 100
     );
     
-    // Convert profiles to the expected email format
     scrapedEmails = enrichedProfiles.map(profile => ({
       email: profile.email,
       name: profile.name || '',

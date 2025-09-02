@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS "email_jobs" (
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT "email_jobs_job_id_unique" UNIQUE("job_id")
 );
---> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "email_templates" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" text NOT NULL,
@@ -24,7 +23,6 @@ CREATE TABLE IF NOT EXISTS "email_templates" (
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
---> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "emails" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"from_email" text NOT NULL,
@@ -38,7 +36,6 @@ CREATE TABLE IF NOT EXISTS "emails" (
 	"metadata" jsonb DEFAULT '{}'::jsonb,
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
---> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "scraped_emails" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"email" text NOT NULL,
@@ -58,7 +55,6 @@ CREATE TABLE IF NOT EXISTS "scraped_emails" (
 	"metadata" jsonb DEFAULT '{}'::jsonb,
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
---> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "scraping_jobs" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"job_id" text NOT NULL,
@@ -73,13 +69,11 @@ CREATE TABLE IF NOT EXISTS "scraping_jobs" (
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT "scraping_jobs_job_id_unique" UNIQUE("job_id")
 );
---> statement-breakpoint
 DO $$ BEGIN
  ALTER TABLE "email_jobs" ADD CONSTRAINT "email_jobs_template_id_email_templates_id_fk" FOREIGN KEY ("template_id") REFERENCES "email_templates"("id") ON DELETE no action ON UPDATE no action;
 EXCEPTION
  WHEN duplicate_object THEN null;
 END $$;
---> statement-breakpoint
 DO $$ BEGIN
  ALTER TABLE "emails" ADD CONSTRAINT "emails_template_id_email_templates_id_fk" FOREIGN KEY ("template_id") REFERENCES "email_templates"("id") ON DELETE no action ON UPDATE no action;
 EXCEPTION

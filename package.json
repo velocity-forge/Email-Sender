@@ -6,14 +6,15 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:server": "tsc -p tsconfig.server.json",
     "lint": "eslint .",
     "preview": "vite preview",
-    "server": "node server/index.js",
-    "worker": "node server/worker.js",
-    "dashboard": "node server/dashboard.js",
+    "server": "npm run build:server && node dist/server/index.js",
+    "worker": "npm run build:server && node dist/server/worker.js",
+    "dashboard": "npm run build:server && node dist/server/dashboard.js",
     "dev:full": "concurrently \"npm run dev\" \"npm run server\" \"npm run worker\" \"npm run dashboard\"",
     "db:generate": "drizzle-kit generate:pg",
-    "db:migrate": "node server/db/migrate.js",
+    "db:migrate": "npm run build:server && node dist/server/db/migrate.js",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {

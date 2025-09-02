@@ -93,7 +93,7 @@ class EmailService {
         const recipientVariables = variables[recipient] || variables || {};
         
         let subject = template.subject;
-        let body = template.content;
+        let body = template.body;
         
         const templateVariables = {
           ...recipientVariables,

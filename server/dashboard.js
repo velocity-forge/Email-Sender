@@ -13,7 +13,6 @@ let server = null;
 function init() {
   const dashboardBasePath = '/';
   
-  // Initialize queues
   initQueues();
   
   const queuesAdapters = [];
@@ -98,7 +97,6 @@ function teardown() {
   console.log('Dashboard teardown completed');
 }
 
-// Handle graceful shutdown
 process.on('SIGTERM', teardown);
 process.on('SIGINT', teardown);
 

@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, boolean, integer, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, integer, jsonb } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 // Email templates table
@@ -6,7 +6,8 @@ export const emailTemplates = pgTable('email_templates', {
   id: serial('id').primaryKey(),
   name: text('name').notNull(),
   subject: text('subject').notNull(),
-  content: text('content').notNull(),
+  body: text('body').notNull(),
+  variables: jsonb('variables').$type<Record<string, string>>().default({}),
   created_at: timestamp('created_at').defaultNow().notNull(),
   updated_at: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -22,7 +23,7 @@ export const emails = pgTable('emails', {
   status: text('status').notNull().default('pending'), 
   sentAt: timestamp('sent_at'),
   errorMessage: text('error_message'),
-  metadata: jsonb('metadata').$type<Record<string, any>>().default({}),
+  metadata: jsonb('metadata').$type<Record<string, string>>().default({}),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

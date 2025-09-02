@@ -1,6 +1,6 @@
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
-import * as schema from '../db/schema.ts';
+import * as schema from '../db/schema.js';
 
 // Create the connection
 const connectionString = process.env.DATABASE_URL;
@@ -8,7 +8,7 @@ const client = postgres(connectionString);
 export const db = drizzle(client, { schema });
 
 // Export schema for migrations
-export * from '../db/schema.ts';
+export * from '../db/schema.js';
 
 // Initialize database tables
 export async function initializeDatabase() {

@@ -129,7 +129,6 @@ const EmailSelectionTable: React.FC<EmailSelectionTableProps> = ({
       const data = await response.json();
       if (data.success) {
         setEmails(data.emails);
-        // Extract unique locations
         const uniqueLocations = [...new Set(data.emails.map((email: ScrapedEmail) => email.search_location).filter(Boolean))] as string[];
         setLocations(uniqueLocations);
       }

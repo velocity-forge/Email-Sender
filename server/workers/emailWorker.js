@@ -5,7 +5,7 @@ import { Email } from '../models/Email.js';
 export const emailJobSchema = z.object({
   emails: z.array(z.string().email()),
   subject: z.string(),
-  content: z.string(),
+          body: z.string(),
   templateId: z.number().optional(),
   userId: z.string().optional(),
 });
@@ -30,7 +30,6 @@ export const worker = async (job) => {
   
   const data = job.data;
   
-  // Validate job data
   try {
     emailJobSchema.parse(data);
   } catch (error) {
@@ -52,11 +51,9 @@ export const worker = async (job) => {
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
     
     if (data.templateId) {
-      // Send template emails
       results = await emailService.sendTemplateEmails(data.emails, data.templateId);
     } else {
-      // Send custom emails
-      results = await emailService.sendBulkEmails(data.emails, data.subject, data.content);
+      results = await emailService.sendBulkEmails(data.emails, data.subject, data.body);
     }
     
     clearTimeout(timeoutId);
@@ -75,7 +72,6 @@ export const worker = async (job) => {
   await job.updateProgress(80);
   await job.log("Processing results");
   
-  // Process results
   const sentEmails = results.filter(r => r.success).length;
   const failedEmails = results.filter(r => !r.success).length;
   
